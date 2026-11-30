@@ -6,9 +6,7 @@
 #ifdef CPU6_EMBEDDED
 #include "cpu6-cycle.inl"
 
-#if __has_cpp_attribute(gnu::musttail)
-#define CPU6_TAIL_CALL [[gnu::musttail]]
-#else
+#ifndef CPU6_TAIL_CALL
 #define CPU6_TAIL_CALL
 #endif
 

@@ -5,6 +5,7 @@
 #include "firmware.hpp"
 
 #include <array>
+#include <bitset>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -98,7 +99,7 @@ private:
     bool has_polled_irq_ {};
     bool diagnostic_roms_ {};
     std::array<std::uint8_t, io_base> ram_ {};
-    std::array<std::uint8_t, io_base> parity_ {};
+    std::bitset<io_base> parity_ {};
     std::array<std::uint8_t, 0x200> boot_rom_ {};
     std::array<std::uint8_t, 0x2000> diagnostic_rom_ {};
     std::array<std::uint8_t, 0x800> diagnostic_ram_ {};

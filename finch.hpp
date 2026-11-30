@@ -51,6 +51,8 @@ private:
         std::uint16_t branch_high;
         bool read_gate, enable_crc, flag_direct, test_direct;
         bool increment_address, start_dma, crc_out, reset_crc, bridge_data;
+        static constexpr MicroInstruction decode(const std::array<std::uint8_t, 8>& word);
+        bool operator==(const MicroInstruction&) const = default;
     };
 
     struct Alu {
@@ -79,6 +81,8 @@ private:
     std::uint8_t read_source(const MicroInstruction& op);
     void write_destination(const MicroInstruction& op, std::uint8_t input, std::uint8_t output);
     void micro_step(bool sample_only = false);
+    void execute_microinstruction(const MicroInstruction&, bool sample_only);
+    bool compiled_poll_ {};
 
     Cpu6& cpu_;
     std::array<MicroInstruction, 1024> rom_ {};

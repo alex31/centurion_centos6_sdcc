@@ -52,6 +52,37 @@ Finch::Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware)
     bus.clock_every_microstep(*this);
 }
 
+constexpr Finch::MicroInstruction Finch::MicroInstruction::decode(const std::array<std::uint8_t, 8>& word)
+{
+    const auto [m0, m1, m2, constant, m4, m5, m6, m7] = word;
+    MicroInstruction op {};
+    op.shift_q = m0 & 7;
+    op.shift_ram = (m0 >> 4) & 7;
+    op.source = m1 & 15;
+    op.destination = m1 >> 4;
+    op.constant = constant;
+    op.flag_source = (m2 >> 1) & 7;
+    op.test_source = m2 >> 5;
+    op.carry_source = (m7 >> 4) & 7;
+    op.sequence_control = m7 & 7;
+    op.alu_a = m4 & 15;
+    op.alu_b = m4 >> 4;
+    op.alu_source = m5 & 7;
+    op.alu_function = (m5 >> 4) & 7;
+    op.alu_destination = m6 & 7;
+    op.branch_high = ((m7 << 2) & 0x200) | ((m7 << 5) & 0x100);
+    op.read_gate = m0 & 8;
+    op.enable_crc = m0 & 128;
+    op.flag_direct = m2 & 1;
+    op.test_direct = m2 & 16;
+    op.increment_address = m5 & 8;
+    op.start_dma = !(m5 & 128);
+    op.crc_out = m6 & 16;
+    op.reset_crc = m6 & 32;
+    op.bridge_data = m6 & 128;
+    return op;
+}
+
 void Finch::load_microcode(const Firmware& firmware)
 {
     constexpr std::array names { "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8" };
@@ -67,34 +98,16 @@ void Finch::load_microcode(const Firmware& firmware)
     std::ranges::copy(timing, timing_rom_.begin());
 
     for (unsigned i = 0; i < rom_.size(); ++i) {
-        const auto m0 = parts[0][i], m1 = parts[1][i], m2 = parts[2][i], m4 = parts[4][i];
-        const auto m5 = parts[5][i], m6 = parts[6][i], m7 = parts[7][i];
-        auto& op = rom_[i];
-        op.shift_q = m0 & 7;
-        op.shift_ram = (m0 >> 4) & 7;
-        op.source = m1 & 15;
-        op.destination = m1 >> 4;
-        op.constant = parts[3][i];
-        op.flag_source = (m2 >> 1) & 7;
-        op.test_source = m2 >> 5;
-        op.carry_source = (m7 >> 4) & 7;
-        op.sequence_control = m7 & 7;
-        op.alu_a = m4 & 15;
-        op.alu_b = m4 >> 4;
-        op.alu_source = m5 & 7;
-        op.alu_function = (m5 >> 4) & 7;
-        op.alu_destination = m6 & 7;
-        op.branch_high = ((m7 << 2) & 0x200) | ((m7 << 5) & 0x100);
-        op.read_gate = m0 & 8;
-        op.enable_crc = m0 & 128;
-        op.flag_direct = m2 & 1;
-        op.test_direct = m2 & 16;
-        op.increment_address = m5 & 8;
-        op.start_dma = !(m5 & 128);
-        op.crc_out = m6 & 16;
-        op.reset_crc = m6 & 32;
-        op.bridge_data = m6 & 128;
+        std::array<std::uint8_t, 8> word;
+        for (unsigned chip = 0; chip < word.size(); ++chip)
+            word[chip] = parts[chip][i];
+        rom_[i] = MicroInstruction::decode(word);
     }
+    // A runtime pack can differ from the build-time pack at any of the polling addresses.
+    compiled_poll_ = true;
+#define FINCH_POLL(addr, ...) compiled_poll_ &= rom_[addr] == MicroInstruction::decode({ __VA_ARGS__ });
+#include "finch-poll.inc"
+#undef FINCH_POLL
 }
 
 void Finch::mount(FinchImage disk) { image_.emplace(std::move(disk)); }
@@ -223,7 +236,7 @@ void Finch::tick(unsigned)
     }
 }
 
-void Finch::Alu::resolve(const MicroInstruction& op, std::uint8_t input, bool carry_in)
+[[gnu::always_inline]] inline void Finch::Alu::resolve(const MicroInstruction& op, std::uint8_t input, bool carry_in)
 {
     const auto a = registers[op.alu_a], b = registers[op.alu_b];
     unsigned r = 0, s = 0;
@@ -295,7 +308,7 @@ void Finch::Alu::resolve(const MicroInstruction& op, std::uint8_t input, bool ca
     }
 }
 
-void Finch::Alu::commit(const MicroInstruction& op)
+[[gnu::always_inline]] inline void Finch::Alu::commit(const MicroInstruction& op)
 {
     auto& b = registers[op.alu_b];
     switch (op.alu_destination) {
@@ -309,7 +322,7 @@ void Finch::Alu::commit(const MicroInstruction& op)
     }
 }
 
-void Finch::Sequencer::commit(unsigned control, unsigned branch, bool test) noexcept
+[[gnu::always_inline]] inline void Finch::Sequencer::commit(unsigned control, unsigned branch, bool test) noexcept
 {
     unsigned next = pc + 1;
     switch (control) {
@@ -343,7 +356,7 @@ void Finch::Sequencer::commit(unsigned control, unsigned branch, bool test) noex
     pc = next & 0x3ff;
 }
 
-std::uint8_t Finch::read_source(const MicroInstruction& op)
+[[gnu::always_inline]] inline std::uint8_t Finch::read_source(const MicroInstruction& op)
 {
     switch (op.source) {
     case 0: return (crc_ == 0 ? 0 : 0x20) | (drive_control_1_ & 0xcf);
@@ -369,7 +382,7 @@ std::uint8_t Finch::read_source(const MicroInstruction& op)
     }
 }
 
-void Finch::write_destination(const MicroInstruction& op, std::uint8_t input, std::uint8_t output)
+[[gnu::always_inline]] inline void Finch::write_destination(const MicroInstruction& op, std::uint8_t input, std::uint8_t output)
 {
     if (op.increment_address) {
         if (op.destination == 8) {
@@ -423,9 +436,8 @@ void Finch::write_destination(const MicroInstruction& op, std::uint8_t input, st
     }
 }
 
-void Finch::micro_step(bool sample_only)
+[[gnu::always_inline]] inline void Finch::execute_microinstruction(const MicroInstruction& op, bool sample_only)
 {
-    const auto& op = rom_[sequencer_.pc];
     const auto input = read_source(op);
     const bool previous_flag = flag_;
     const bool carry_in = op.carry_source == 1 || (op.carry_source == 4 && !previous_flag)
@@ -468,6 +480,22 @@ void Finch::micro_step(bool sample_only)
         cpu_.request_dma(*this);
     alu_.commit(op);
     sequencer_.commit(op.sequence_control, output | op.branch_high, branch);
+}
+
+void Finch::micro_step(bool sample_only)
+{
+    if (compiled_poll_) {
+        switch (sequencer_.pc) {
+#define FINCH_POLL(addr, ...) \
+        case addr: { \
+            static constexpr auto op = MicroInstruction::decode({ __VA_ARGS__ }); \
+            return execute_microinstruction(op, sample_only); \
+        }
+#include "finch-poll.inc"
+#undef FINCH_POLL
+        }
+    }
+    execute_microinstruction(rom_[sequencer_.pc], sample_only);
 }
 
 void Finch::sample_signals() { micro_step(true); }

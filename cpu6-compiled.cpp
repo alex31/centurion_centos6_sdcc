@@ -28,7 +28,7 @@ const std::array<CompiledCore::Handler, 2048> CompiledCore::handlers {
 void CompiledCore::run(Cpu6& cpu, std::uint64_t cycles)
 {
 #ifdef CPU6_EMBEDDED
-#if __has_cpp_attribute(gnu::musttail)
+#ifdef CPU6_TAIL_CALL
     handlers[cpu.micro_pc_](cpu, cycles);
 #else
     // Bound stack usage when the compiler does not guarantee tail calls.

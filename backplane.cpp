@@ -83,7 +83,8 @@ void Backplane::load_ram(unsigned base, std::span<const std::uint8_t> bytes)
     if (base > ram_.size() || bytes.size() > ram_.size() - base)
         throw std::out_of_range("Program does not fit in RAM");
     std::ranges::copy(bytes, ram_.begin() + base);
-    std::ranges::transform(bytes, parity_.begin() + base, odd_parity);
+    for (std::size_t offset = 0; offset < bytes.size(); ++offset)
+        parity_[base + offset] = odd_parity(bytes[offset]);
 }
 
 void Device::drive_irq(unsigned level) noexcept

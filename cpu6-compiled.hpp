@@ -3,6 +3,11 @@
 #pragma once
 #include "cpu6.hpp"
 
+// GCC 15 miscounts instrumented musttail edges. Use bounded dispatch in both PGO passes.
+#if __has_cpp_attribute(gnu::musttail) && !defined(CPU6_PGO)
+#define CPU6_TAIL_CALL [[gnu::musttail]]
+#endif
+
 namespace centurion
 {
 struct CompiledCore {

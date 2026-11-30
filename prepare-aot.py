@@ -18,19 +18,15 @@ def update(name, contents):
         Path(stream.name).replace(path)
 
 
-def cpu6_rom(path):
-    pack = json.loads(path.read_text())
-    if pack['format'] != 'cenre-firmware-v1':
-        raise ValueError('unsupported firmware pack format')
-    # One microinstruction per address, in the same chip order as Cpu6::load_microcode.
+def read_chips(pack, names, size):
     chips = []
-    for name in ('e', 'j', 'm', 'l', 'h', 'f', 'k'):
+    for name in names:
         encoded = pack['roms'][name]
         chip = base64.b64decode(encoded, validate=True)
-        if len(chip) != 2048 or base64.b64encode(chip).decode('ascii') != encoded:
-            raise ValueError(f'invalid 2048-byte ROM {name}')
+        if len(chip) != size or base64.b64encode(chip).decode('ascii') != encoded:
+            raise ValueError(f'invalid {size}-byte ROM {name}')
         chips.append(chip)
-    return b''.join(bytes(word) for word in zip(*chips, strict=True))
+    return chips
 
 
 def cpp_rom(rom):
@@ -44,13 +40,24 @@ def cpp_rom(rom):
 
 
 rom = b''
+finch_rows = []
 if firmware and (pack := Path(firmware)).is_file():
     try:
-        rom = cpu6_rom(pack)
+        data = json.loads(pack.read_text())
+        if data['format'] != 'cenre-firmware-v1':
+            raise ValueError('unsupported firmware pack format')
+        chips = read_chips(data, ('e', 'j', 'm', 'l', 'h', 'f', 'k'), 2048)
+        rom = b''.join(bytes(word) for word in zip(*chips, strict=True))
+        chips = read_chips(data, (f'r{i}' for i in range(1, 9)), 1024)
+        # Finch spends most of its idle time polling these three microaddresses.
+        for address in (0x2b5, 0x2b6, 0x2b8):
+            word = ', '.join(f'0x{chip[address]:02x}' for chip in chips)
+            finch_rows.append(f'FINCH_POLL({address}, {word})\n')
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f'{pack}: {error}. Building the generic CPU6 decoder.', file=sys.stderr)
+        print(f'{pack}: {error}. Using runtime decoding for unavailable ROMs.', file=sys.stderr)
 
 # Empty inputs select the generic decoder and invalidate an earlier specialized build.
+update('finch-poll.inc', ''.join(finch_rows).encode('ascii'))
 update('cpu6-control-store.rom', rom if control_store_format == 'embed' else b'')
 update('cpu6-control-store.inc', cpp_rom(rom) if control_store_format == 'include' else b'')
 update('build-flags', (flags + '\n').encode())

@@ -16,6 +16,8 @@ products in the local build directory.
 make OUT=/absolute/path/to/build FIRMWARE_JSON=/absolute/path/to/firmware.json
 ```
 
+The build specializes three polling microinstructions of the Finch disk controller from the local firmware. It checks those instructions against the runtime ROM before selecting the fast path. Set `PGO_IMAGE` to a bootable application image containing `SDCC.XSIEVE` and `PGO_SPEC` to the firmware specification if they are outside the parent project's usual build directories. With those files and `FIRMWARE_JSON` present, the build trains and applies GCC PGO to the core automatically. It keeps profiles under `OUT/pgo` and retrains when its inputs change. `PGO=0` skips training.
+
 Use `make headless` with the Node-API headers to build the binding used by
 the parent project's image validator. It drives the same machine directly
 at maximum speed. The compiler regression probes use the C++ test sources
