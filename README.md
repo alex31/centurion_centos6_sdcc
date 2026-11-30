@@ -185,6 +185,8 @@ initializer for the same ROMs. The dispatcher limits each call chain
 to 256 microcycles when the compiler cannot guarantee tail calls.
 [Native emulator guide](emulator/README.md)
 
+With the firmware pack, firmware specification and generated application image present, `make emulator-cpp` trains GCC on the CENTOS boot and two runs of `SDCC.XSIEVE`. It builds the profile-guided server at the path used by `run/centurion-system`. Before the application image exists, the native emulator can bootstrap the image with a single-pass build. Set `PGO=0` for a single-pass build, or `PGO=1` to require training. `PGO_IMAGE` selects another CENTOS image containing `SDCC.XSIEVE` and defaults to `APP_IMAGE`.
+
 The build prefers `g++-15` when installed and otherwise uses `g++`. Set `CXX=g++-13` explicitly to select GCC 13 on a system with both compilers.
 
 Set `FIRMWARE_JSON=/absolute/path/to/pack.json` to specialize for another pack. At startup, the server compares every control-store byte to select the compiled handlers. Other microcode uses the runtime decoder. Both engines load the mapping ROM and peripheral firmware from the runtime pack and clock peripherals at the same points.
