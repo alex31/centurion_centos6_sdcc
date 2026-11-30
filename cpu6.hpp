@@ -16,6 +16,8 @@ namespace centurion
 
 class Cpu6;
 
+class Finch;
+
 class DmaDevice
 {
 public:
@@ -88,6 +90,11 @@ private:
     void load_microcode(const Firmware& firmware);
     inline void map_memory_address() noexcept;
     friend struct CompiledCore;
+    friend class Finch;
+    Finch* parallel_finch_ {};
+    void run_core(std::uint64_t);
+    void step_core();
+    void change_dma_end(bool);
     inline void execute_cycle(const MicroInstruction& mci, unsigned address);
     inline void update_timer_period() noexcept;
     inline void tick_timer();

@@ -1,6 +1,7 @@
 // C++ port of CenRE. Copyright (c) 2023 Meisaka Yukara.
 // Distributed under the CenRE License in LICENSE.txt.
 #include "cpu6.hpp"
+#include "finch.hpp"
 #include "cpu6-compiled.hpp"
 #include "cpu6-clock.inl"
 
@@ -137,6 +138,8 @@ void Cpu6::dma_interrupt(const DmaDevice& device, bool on)
 
 void Cpu6::request_dma(DmaDevice& device)
 {
+    if (parallel_finch_ && &device == parallel_finch_)
+        parallel_finch_->synchronize();
     device.dma_requested = true;
     dma_pending();
 }
@@ -189,14 +192,36 @@ void Cpu6::dma_write(std::uint8_t value)
     advance_dma_address();
 }
 
+void Cpu6::step()
+{
+    if (parallel_finch_)
+        parallel_finch_->synchronize();
+    step_core();
+}
+
+void Cpu6::change_dma_end(bool value)
+{
+    if (parallel_finch_)
+        parallel_finch_->synchronize();
+    dma_end_ = value;
+}
+
 void Cpu6::run(std::uint64_t cycles)
+{
+    if (parallel_finch_)
+        parallel_finch_->run_cpu(cycles);
+    else
+        run_core(cycles);
+}
+
+void Cpu6::run_core(std::uint64_t cycles)
 {
     if (compiled_ && cycles) {
         CompiledCore::run(*this, cycles);
         return;
     }
     for (std::uint64_t i = 0; i < cycles; ++i)
-        step();
+        step_core();
 }
 
 }

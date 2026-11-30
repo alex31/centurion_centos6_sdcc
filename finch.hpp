@@ -4,8 +4,11 @@
 
 #include "cpu6.hpp"
 
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace centurion
@@ -24,26 +27,8 @@ struct FinchImage {
     bool write_protected;
 };
 
-class Finch final : public Device, public DmaDevice
+struct FinchState
 {
-public:
-    Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware);
-
-    std::uint8_t read(unsigned address) override;
-    void write(unsigned address, std::uint8_t value) override;
-    void reset() override;
-    void tick(unsigned increment) override;
-    void select_dma(bool, unsigned) override { }
-    void step_dma(Cpu6& cpu) override;
-
-    void mount(FinchImage image);
-    void eject() noexcept { image_.reset(); }
-    [[nodiscard]] const FinchImage* image() const noexcept { return image_ ? &*image_ : nullptr; }
-
-    // The JS server samples the Finch bus once at the end of a CPU slice.
-    void sample_signals();
-
-private:
     struct MicroInstruction {
         std::uint8_t shift_q, shift_ram, source, destination, constant;
         std::uint8_t flag_source, test_source, carry_source, sequence_control;
@@ -61,6 +46,7 @@ private:
         bool carry {}, half_carry {}, overflow {}, sign {}, zero {};
         bool ram_low {}, ram_high {}, q_low {}, q_high {}, shift_right {};
 
+        bool operator==(const Alu&) const = default;
         void resolve(const MicroInstruction& op, std::uint8_t input, bool carry_in);
         void commit(const MicroInstruction& op);
     };
@@ -70,27 +56,13 @@ private:
         std::uint16_t pc {};
         std::uint8_t sp {};
 
+        bool operator==(const Sequencer&) const = default;
         void commit(unsigned control, unsigned branch, bool test) noexcept;
     };
 
-    void load_microcode(const Firmware& firmware);
-    void update_track_base() noexcept;
-    void advance_rotation();
-    [[nodiscard]] std::uint8_t read_track_byte(unsigned offset) const noexcept;
-    void write_track_byte(unsigned offset, std::uint8_t value) noexcept;
-    std::uint8_t read_source(const MicroInstruction& op);
-    void write_destination(const MicroInstruction& op, std::uint8_t input, std::uint8_t output);
-    void micro_step(bool sample_only = false);
-    void execute_microinstruction(const MicroInstruction&, bool sample_only);
-    bool compiled_poll_ {};
-
-    Cpu6& cpu_;
-    std::array<MicroInstruction, 1024> rom_ {};
-    std::array<std::uint8_t, 256> timing_rom_ {};
     std::array<std::uint8_t, 4096> ram_ {};
     Alu alu_;
     Sequencer sequencer_;
-    std::optional<FinchImage> image_;
     int selected_unit_ { -1 };
     unsigned track_ { 7 }, rotation_ {}, track_base_ {};
     unsigned sector_start_ {}, sector_byte_ {};
@@ -101,6 +73,71 @@ private:
     bool index_ {}, crc_enabled_ {}, crc_out_ {}, flag_ {}, data_not_equal_ {};
     bool to_host_ {}, from_host_ {}, status_2_ {}, busy_ {};
     bool dma_read_ {}, dma_active_ {}, dma_cycle_ {};
+    bool operator==(const FinchState&) const = default;
+};
+
+class Finch final : public Device, public DmaDevice, private FinchState
+{
+public:
+    Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware);
+
+    std::uint8_t read(unsigned address) override;
+    void write(unsigned address, std::uint8_t value) override;
+    void reset() override;
+    void tick(unsigned increment) override;
+    void select_dma(bool, unsigned) override { }
+    void step_dma(Cpu6& cpu) override;
+
+    struct DmaByte {
+        std::uint64_t clock;
+        unsigned address;
+        bool from_ram;
+        std::uint8_t value;
+        bool operator==(const DmaByte&) const = default;
+    };
+    void observe_dma(std::function<void(DmaByte)> observer) { dma_observer_ = std::move(observer); }
+    void mount(FinchImage image);
+    void eject() noexcept;
+    [[nodiscard]] const FinchImage* image() const noexcept { return image_ ? &*image_ : nullptr; }
+
+    // The JS server samples the Finch bus once at the end of a CPU slice.
+    void sample_signals();
+    ~Finch() override;
+    // A debugger or verifier may inspect all controller latches at this CPU edge.
+    const FinchState& state_at_cpu_edge() { synchronize(); return *this; }
+
+private:
+    friend class Machine;
+    void enable_worker();
+    void synchronize();
+    friend class Cpu6;
+    struct Pipeline;
+    struct Shadow {};
+    Finch(Shadow, const Finch& live);
+    void run_cpu(std::uint64_t cycles);
+    void advance_tick(bool dma_finished);
+    bool safe_to_predict() const noexcept;
+    void load_microcode(const Firmware& firmware);
+    void update_track_base() noexcept;
+    void advance_rotation();
+    [[nodiscard]] std::uint8_t read_track_byte(unsigned offset) const noexcept;
+    void write_track_byte(unsigned offset, std::uint8_t value) noexcept;
+    std::uint8_t read_source(const MicroInstruction& op, bool dma_finished);
+    void write_destination(const MicroInstruction& op, std::uint8_t input, std::uint8_t output);
+    void micro_step(bool sample_only, bool dma_finished);
+    void execute_microinstruction(const MicroInstruction&, bool sample_only, bool dma_finished);
+    bool compiled_poll_ {};
+
+    Cpu6& cpu_;
+    std::array<MicroInstruction, 1024> rom_ {};
+    std::array<std::uint8_t, 256> timing_rom_ {};
+    Backplane& bus_;
+    std::size_t clock_slot_ {};
+    std::optional<FinchImage> image_;
+    std::function<void(DmaByte)> dma_observer_;
+    const FinchImage* disk_ {};
+    bool forecast_only_ {}, suppressed_output_ {};
+    std::unique_ptr<Pipeline> pipeline_;
 };
 
 }

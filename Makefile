@@ -28,7 +28,7 @@ $(error Expected PGO=auto, 1 or 0)
 endif
 
 ifeq ($(PGO_MODE),train)
-CORE_PROFILE := -DCPU6_PGO -fno-optimize-sibling-calls -fprofile-generate=%q{CPU6_PROFILE_DIR}
+CORE_PROFILE := -DCPU6_PGO -fno-optimize-sibling-calls -fprofile-update=atomic -fprofile-generate=%q{CPU6_PROFILE_DIR}
 else ifeq ($(PGO_MODE),use)
 CORE_PROFILE := -DCPU6_PGO -fprofile-use="$(PGO_DATA)" -Werror=missing-profile -Werror=coverage-mismatch
 PROFILE_READY := $(PGO_DATA)/ready
@@ -43,19 +43,20 @@ CONFIG := $(OUT)/config
 # Probe the selected compiler's preprocessor in C++26 mode.
 CONTROL_STORE := $(shell if $(CXX) -std=c++26 -dM -E -x c++ /dev/null 2>/dev/null | grep -q ' __cpp_pp_embed '; then echo embed; else echo include; fi)
 CXX_STANDARD := $(if $(filter embed,$(CONTROL_STORE)),c++26,c++23)
-COMPILE_FLAGS := $(CPPFLAGS) $(CXXFLAGS) $(ARCHFLAGS) -std=$(CXX_STANDARD) -fPIC
+COMPILE_FLAGS := -pthread $(CPPFLAGS) $(CXXFLAGS) $(ARCHFLAGS) -std=$(CXX_STANDARD) -fPIC
 COMPILE := $(CXX) $(COMPILE_FLAGS) -MMD -MP -I$(CONFIG)
 COMPILE_CORE = $(COMPILE) $(CORE_PROFILE) $(PROFILE_NAME)
-LINK = $(CXX) $(CXXFLAGS) $(ARCHFLAGS) $(CORE_PROFILE) $(LDFLAGS)
+LINK = $(CXX) -pthread $(CXXFLAGS) $(ARCHFLAGS) $(CORE_PROFILE) $(LDFLAGS)
 CONTROL_STORE_FLAGS := $(if $(filter embed,$(CONTROL_STORE)),-DCPU6_USE_EMBED --embed-dir="$(CONFIG)")
 GENERATED_DECODER_INPUTS := $(addprefix $(CONFIG)/,cpu6-control-store.rom cpu6-control-store.inc addresses.inc)
-SOURCES := cpu6-compiled.cpp cpu6.cpp cpu6-step.cpp backplane.cpp cmd.cpp crt.cpp finch.cpp firmware.cpp hawk.cpp machine.cpp mux.cpp peripherals.cpp terminal.cpp
+SOURCES := cpu6-compiled.cpp cpu6.cpp cpu6-step.cpp backplane.cpp cmd.cpp crt.cpp finch.cpp finch-worker.cpp firmware.cpp hawk.cpp machine.cpp mux.cpp peripherals.cpp terminal.cpp
 OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.cpp=.o))
 BLOCKS := $(addprefix $(OUT)/cpu6-block-,0.o 1.o 2.o 3.o 4.o 5.o 6.o 7.o)
 OBJECTS += $(BLOCKS)
 PROBE := $(OUT)/cpu6-probe
 BOOT_PROBE := $(OUT)/cpp-hawk-boot
 FINCH_PROBE := $(OUT)/cpp-finch-probe
+SYNC_PROBE := $(OUT)/cpp-finch-sync
 PERIPHERAL_PROBE := $(OUT)/cpp-peripherals-probe
 HEADLESS := $(OUT)/centurion-headless.node
 NODE_CPPFLAGS ?= -I/usr/include/node
@@ -65,7 +66,7 @@ SERVER_OBJECTS := $(addprefix $(OUT)/,$(SERVER_SOURCES:.cpp=.o))
 
 .PHONY: all probes headless FORCE
 all: $(SERVER)
-probes: $(PROBE) $(BOOT_PROBE) $(FINCH_PROBE) $(PERIPHERAL_PROBE)
+probes: $(PROBE) $(BOOT_PROBE) $(FINCH_PROBE) $(PERIPHERAL_PROBE) $(SYNC_PROBE)
 headless: $(HEADLESS)
 
 $(PROBE): $(OBJECTS) $(OUT)/cpp-emulator-probe.o
@@ -78,6 +79,9 @@ $(FINCH_PROBE): $(OBJECTS) $(OUT)/cpp-finch-probe.o
 	$(LINK) $^ $(LDLIBS) -o $@
 
 $(PERIPHERAL_PROBE): $(OBJECTS) $(OUT)/cpp-peripherals-probe.o
+	$(LINK) $^ $(LDLIBS) -o $@
+
+$(SYNC_PROBE): $(OBJECTS) $(OUT)/cpp-finch-sync.o
 	$(LINK) $^ $(LDLIBS) -o $@
 
 $(SERVER): $(OBJECTS) $(SERVER_OBJECTS)
@@ -133,4 +137,4 @@ $(OUT):
 -include $(OBJECTS:.o=.d) $(SERVER_OBJECTS:.o=.d)
 -include $(OUT)/headless.d
 -include $(OUT)/cpp-emulator-probe.d $(OUT)/cpp-hawk-boot.d $(OUT)/cpp-finch-probe.d
--include $(OUT)/cpp-peripherals-probe.d
+-include $(OUT)/cpp-finch-sync.d $(OUT)/cpp-peripherals-probe.d

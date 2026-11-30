@@ -15,6 +15,7 @@ Machine::Machine(const Firmware& firmware)
     , front_panel_(cpu)
     , cmd_(bus, cpu)
 {
+    finch.enable_worker();
     bus.attach(mux, 0x3f200, 0x100, Backplane::Irq::Wired);
     bus.attach(front_panel_, 0x3f000, 60);
     bus.attach(printer, 0x3f0e0, 16);

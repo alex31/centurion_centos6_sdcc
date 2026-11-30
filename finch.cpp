@@ -43,16 +43,7 @@ FinchImage::FinchImage(std::string filename, std::vector<std::uint8_t> bytes, bo
         throw std::invalid_argument("Expected a raw Finch image with one to four platters");
 }
 
-Finch::Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware)
-    : cpu_(cpu)
-{
-    load_microcode(firmware);
-    bus.attach(*this, 0x3f800, 2);
-    cpu.attach_dma(*this);
-    bus.clock_every_microstep(*this);
-}
-
-constexpr Finch::MicroInstruction Finch::MicroInstruction::decode(const std::array<std::uint8_t, 8>& word)
+constexpr FinchState::MicroInstruction FinchState::MicroInstruction::decode(const std::array<std::uint8_t, 8>& word)
 {
     const auto [m0, m1, m2, constant, m4, m5, m6, m7] = word;
     MicroInstruction op {};
@@ -110,10 +101,23 @@ void Finch::load_microcode(const Firmware& firmware)
 #undef FINCH_POLL
 }
 
-void Finch::mount(FinchImage disk) { image_.emplace(std::move(disk)); }
+void Finch::mount(FinchImage disk)
+{
+    synchronize();
+    image_.emplace(std::move(disk));
+    disk_ = &*image_;
+}
+
+void Finch::eject() noexcept
+{
+    synchronize();
+    image_.reset();
+    disk_ = nullptr;
+}
 
 void Finch::reset()
 {
+    synchronize();
     address_ = interrupt_priority_ = 0;
     busy_ = to_host_ = from_host_ = dma_read_ = dma_active_ = false;
     sequencer_.pc = 0;
@@ -121,6 +125,7 @@ void Finch::reset()
 
 std::uint8_t Finch::read(unsigned address)
 {
+    synchronize();
     if (address == 0) {
         to_host_ = false;
         return system_data_;
@@ -130,6 +135,7 @@ std::uint8_t Finch::read(unsigned address)
 
 void Finch::write(unsigned address, std::uint8_t value)
 {
+    synchronize();
     if (address == 0) {
         system_data_ = value;
         from_host_ = true;
@@ -140,7 +146,9 @@ void Finch::write(unsigned address, std::uint8_t value)
 
 void Finch::step_dma(Cpu6& cpu)
 {
+    synchronize();
     if (std::exchange(dma_cycle_, false)) {
+        const auto address = cpu.physical_address();
         if (dma_read_) {
             system_data_ = cpu.dma_read();
             from_host_ = true;
@@ -148,6 +156,8 @@ void Finch::step_dma(Cpu6& cpu)
             cpu.dma_write(system_data_);
             to_host_ = false;
         }
+        if (dma_observer_)
+            dma_observer_({cpu.microsteps(), address, dma_read_, system_data_});
     }
     if (!dma_active_)
         cpu.end_dma();
@@ -179,11 +189,15 @@ void Finch::advance_rotation()
 std::uint8_t Finch::read_track_byte(unsigned offset) const noexcept
 {
     const auto index = track_base_ + offset;
-    return index < image_->data.size() ? image_->data[index] : 0;
+    return index < disk_->data.size() ? disk_->data[index] : 0;
 }
 
 void Finch::write_track_byte(unsigned offset, std::uint8_t value) noexcept
 {
+    if (forecast_only_) {
+        suppressed_output_ = true;
+        return;
+    }
     const auto index = track_base_ + offset;
     if (!image_->write_protected && index < image_->data.size())
         image_->data[index] = value;
@@ -191,9 +205,15 @@ void Finch::write_track_byte(unsigned offset, std::uint8_t value) noexcept
 
 void Finch::tick(unsigned)
 {
+    synchronize();
+    advance_tick(cpu_.dma_finished());
+}
+
+void Finch::advance_tick(bool dma_finished)
+{
     advance_rotation();
     const auto previous = timing_state_ & 127;
-    if (selected_unit_ == 1 && image_) {
+    if (selected_unit_ == 1 && disk_) {
         const auto& op = rom_[sequencer_.pc];
         const auto byte = rotation_ >> 3, phase = rotation_ & 7;
         const auto mode = (drive_control_1_ & 0x40) | (drive_control_2_ & 0x10);
@@ -231,12 +251,12 @@ void Finch::tick(unsigned)
         timing_state_ = 127;
     }
     if (!(previous & 3) && (timing_state_ & 3)) {
-        micro_step();
+        micro_step(false, dma_finished);
         timing_timeout_ = 0;
     }
 }
 
-[[gnu::always_inline]] inline void Finch::Alu::resolve(const MicroInstruction& op, std::uint8_t input, bool carry_in)
+[[gnu::always_inline]] inline void FinchState::Alu::resolve(const MicroInstruction& op, std::uint8_t input, bool carry_in)
 {
     const auto a = registers[op.alu_a], b = registers[op.alu_b];
     unsigned r = 0, s = 0;
@@ -308,7 +328,7 @@ void Finch::tick(unsigned)
     }
 }
 
-[[gnu::always_inline]] inline void Finch::Alu::commit(const MicroInstruction& op)
+[[gnu::always_inline]] inline void FinchState::Alu::commit(const MicroInstruction& op)
 {
     auto& b = registers[op.alu_b];
     switch (op.alu_destination) {
@@ -322,7 +342,7 @@ void Finch::tick(unsigned)
     }
 }
 
-[[gnu::always_inline]] inline void Finch::Sequencer::commit(unsigned control, unsigned branch, bool test) noexcept
+[[gnu::always_inline]] inline void FinchState::Sequencer::commit(unsigned control, unsigned branch, bool test) noexcept
 {
     unsigned next = pc + 1;
     switch (control) {
@@ -356,7 +376,7 @@ void Finch::tick(unsigned)
     pc = next & 0x3ff;
 }
 
-[[gnu::always_inline]] inline std::uint8_t Finch::read_source(const MicroInstruction& op)
+[[gnu::always_inline]] inline std::uint8_t Finch::read_source(const MicroInstruction& op, bool dma_finished)
 {
     switch (op.source) {
     case 0: return (crc_ == 0 ? 0 : 0x20) | (drive_control_1_ & 0xcf);
@@ -364,8 +384,8 @@ void Finch::tick(unsigned)
     case 2: {
         if (selected_unit_ != 1)
             return 0;
-        const auto status = image_ ? (2 * image_->platters() - 1) : 0;
-        const bool write_allowed = !image_ || !image_->write_protected;
+        const auto status = disk_ ? (2 * disk_->platters() - 1) : 0;
+        const bool write_allowed = !disk_ || !disk_->write_protected;
         return (index_ << 7) | ((track_ == 0) << 6) | (write_allowed << 4) | ((sector_start_ != 0) << 3)
             | status;
     }
@@ -375,7 +395,7 @@ void Finch::tick(unsigned)
     case 8: return static_cast<std::uint8_t>(~address_);
     case 9: return static_cast<std::uint8_t>(~ram_[address_]);
     case 10: from_host_ = false; return static_cast<std::uint8_t>(~system_data_);
-    case 11: return 255 ^ ((cpu_.dma_finished() << 2) | (from_host_ << 1) | to_host_);
+    case 11: return 255 ^ ((dma_finished << 2) | (from_host_ << 1) | to_host_);
     case 12: return 255 ^ ((address_ >> 8) & 15);
     case 15: return op.constant;
     default: return 0;
@@ -436,9 +456,9 @@ void Finch::tick(unsigned)
     }
 }
 
-[[gnu::always_inline]] inline void Finch::execute_microinstruction(const MicroInstruction& op, bool sample_only)
+[[gnu::always_inline]] inline void Finch::execute_microinstruction(const MicroInstruction& op, bool sample_only, bool dma_finished)
 {
-    const auto input = read_source(op);
+    const auto input = read_source(op, dma_finished);
     const bool previous_flag = flag_;
     const bool carry_in = op.carry_source == 1 || (op.carry_source == 4 && !previous_flag)
         || (op.carry_source == 5 && previous_flag);
@@ -476,28 +496,38 @@ void Finch::tick(unsigned)
                              alu_.overflow, alu_.sign,     data_not_equal_, false };
     const bool branch = tests[op.test_source] == op.test_direct;
     write_destination(op, input, output);
-    if (!dma_requested && (dma_active_ || dma_cycle_))
-        cpu_.request_dma(*this);
+    if (!dma_requested && (dma_active_ || dma_cycle_)) {
+        if (forecast_only_)
+            suppressed_output_ = true;
+        else
+            cpu_.request_dma(*this);
+    }
     alu_.commit(op);
     sequencer_.commit(op.sequence_control, output | op.branch_high, branch);
 }
 
-void Finch::micro_step(bool sample_only)
+void Finch::micro_step(bool sample_only, bool dma_finished)
 {
     if (compiled_poll_) {
         switch (sequencer_.pc) {
 #define FINCH_POLL(addr, ...) \
         case addr: { \
             static constexpr auto op = MicroInstruction::decode({ __VA_ARGS__ }); \
-            return execute_microinstruction(op, sample_only); \
+            return execute_microinstruction(op, sample_only, dma_finished); \
         }
 #include "finch-poll.inc"
 #undef FINCH_POLL
         }
     }
-    execute_microinstruction(rom_[sequencer_.pc], sample_only);
+    execute_microinstruction(rom_[sequencer_.pc], sample_only, dma_finished);
 }
 
-void Finch::sample_signals() { micro_step(true); }
+void Finch::sample_signals()
+{
+    synchronize();
+    micro_step(true, cpu_.dma_finished());
+}
+
+
 
 }

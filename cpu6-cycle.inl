@@ -250,7 +250,9 @@ namespace centurion
     const auto prevflag = alu_flag;
     switch (mci.x_k11) {
     case 0: break; // nop
-    case 1: dma_end_ = false; break; // L13A_SET
+    case 1: // L13A_SET
+        if (dma_end_) change_dma_end(false);
+        break;
     case 2: // ?K11_2
         if ((mci.busctlset == 128) && ((sysctl & 128) == 0)) {
             reqlevel = bus_.acknowledge_interrupt(interrupt_level_);
@@ -361,8 +363,8 @@ namespace centurion
         } else {
             dma_current->step_dma(*this);
         }
-        if (workaddr == 0xffff)
-            dma_end_ = true;
+        if (workaddr == 0xffff && !dma_end_)
+            change_dma_end(true);
     }
     switch (mci.x_h11) {
     case 0: break; // nop

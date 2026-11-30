@@ -4,5 +4,5 @@
 
 namespace centurion
 {
-void Cpu6::step() { execute_cycle(microcode_[micro_pc_], micro_pc_); }
+void Cpu6::step_core() { execute_cycle(microcode_[micro_pc_], micro_pc_); }
 }
