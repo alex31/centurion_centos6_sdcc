@@ -1,6 +1,8 @@
 #include "machine.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -37,11 +39,21 @@ try {
     constexpr auto return_address = origin + 0x1a;
     machine.bus.load_ram(origin, program);
     machine.cpu.set_pc(origin);
+    const auto started = std::chrono::steady_clock::now();
+    if (std::getenv("CENTURION_BENCH_FINCH_SLICES")) {
+        // This fixture returns after 5.2M clocks. Use server-size slices for 4.8M,
+        // then single-step to retain the exact guest completion check.
+        for (unsigned i = 0; i < 48; ++i)
+            machine.run_slice(100'000);
+    }
     for (unsigned i = 0; i < 20'000'000; ++i) {
         if (machine.cpu.at_instruction_boundary() && machine.cpu.pc() == return_address)
             break;
         machine.step();
     }
+    const std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - started;
+    if (std::getenv("CENTURION_BENCH_TIMING"))
+        std::cerr << "FINCH_SECONDS " << elapsed.count() << '\n';
     if (machine.cpu.pc() != return_address || !machine.cpu.at_instruction_boundary())
         throw std::runtime_error("Finch test did not return");
     if (const auto code = machine.cpu.reg(1); code != 0) {

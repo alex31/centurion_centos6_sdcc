@@ -1,0 +1,171 @@
+#include "machine.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+using namespace centurion;
+
+namespace {
+void require(bool ok, const char* message, std::uint64_t clock)
+{
+    if (!ok)
+        throw std::runtime_error(std::string(message) + " at clock " + std::to_string(clock));
+}
+
+struct Edge {
+    Cpu6::MicroState cpu;
+    unsigned micro_pc, pc, physical, conditions, level, map;
+    bool dma_request, dma_end, parity;
+    bool operator==(const Edge&) const = default;
+};
+
+class Monitor final : public Device {
+public:
+    explicit Monitor(Machine& machine)
+        : machine(machine)
+    {
+        machine.bus.clock_every_microstep(*this);
+        machine.bus.attach(*this, 0x3f680, 1, Backplane::Irq::Wired);
+        machine.finch.observe_dma([this](Finch::DmaByte b) {
+            const auto ram = this->machine.bus.ram();
+            require(b.address < ram.size() && ram[b.address] == b.value, "DMA data and physical RAM disagree",
+                b.clock);
+            bytes.push_back(b);
+        });
+    }
+    std::uint8_t read(unsigned) override { return 0; }
+    void write(unsigned, std::uint8_t) override { }
+    bool signals_irq_changes() const noexcept override { return true; }
+    void acknowledge() override { drive_irq(0); }
+    void tick(unsigned) override
+    {
+        auto& cpu = machine.cpu;
+        if (stress) {
+            // Call back on the edge, including the two sides of a forecast boundary.
+            const auto t = cpu.microsteps();
+            if (t == 4095 || t == 4096 || t == 4097 || t == 82'023)
+                replies.push_back(machine.finch.read(1));
+            if (t == 13'333) {
+                machine.finch.write(0, 0x55);
+                auto status = machine.finch.read(1);
+                require((status & 2) && machine.finch.read(1) == status, "F800/F801 handshake", t);
+                machine.finch.write(1, 0);
+                require((machine.finch.read(1) & 11) == 0, "FFC reset", t);
+            }
+            if (t == 19'777) {
+                drive_irq(7);
+                require(machine.bus.interrupt_pending(6), "IRQ visible on assertion", t);
+            }
+            if (t == 19'799)
+                drive_irq(0);
+            if (t == 25'001)
+                cpu.reset();
+            if (t == 68'031)
+                machine.finch.eject();
+            if (t == 71'023)
+                machine.finch.mount(
+                    FinchImage("replacement", std::vector<std::uint8_t>(FinchImage::platter_size), true));
+        }
+        edges.push_back({ cpu.micro_state(), cpu.micro_pc(), cpu.pc(), cpu.physical_address(),
+            cpu.condition_codes(), cpu.level(), cpu.map(), machine.finch.dma_requested, cpu.dma_finished(),
+            cpu.parity_fault() });
+    }
+    Machine& machine;
+    bool stress {};
+    std::vector<Edge> edges;
+    std::vector<Finch::DmaByte> bytes;
+    std::vector<unsigned> replies;
+};
+
+std::unique_ptr<Machine> make_machine(const Firmware& firmware, const char* mode)
+{
+    if (setenv("CENTURION_FINCH_MODE", mode, 1))
+        throw std::runtime_error("setenv failed");
+    return std::make_unique<Machine>(firmware);
+}
+
+void compare(Monitor& a, Monitor& b)
+{
+    auto& x = a.machine;
+    auto& y = b.machine;
+    const auto t = x.cpu.microsteps();
+    const auto mismatch = std::mismatch(a.edges.begin(), a.edges.end(), b.edges.begin(), b.edges.end());
+    require(mismatch.first == a.edges.end() && mismatch.second == b.edges.end(), "CPU or DMA edge differs",
+        t - a.edges.size() + (mismatch.first - a.edges.begin()) + 1);
+    require(a.bytes == b.bytes && a.replies == b.replies, "DMA byte or MMIO response differs", t);
+    require(y.cpu.microsteps() == t && x.cpu.register_ram() == y.cpu.register_ram()
+            && x.cpu.page_ram() == y.cpu.page_ram() && std::ranges::equal(x.bus.ram(), y.bus.ram()),
+        "CPU memory differs", t);
+    auto& fs = x.finch.state_at_cpu_edge();
+    require(fs == y.finch.state_at_cpu_edge(), "Finch latches, RAM or ALU differ", t);
+    require(fs.rotation_ == t % (FinchImage::track_size * 8), "disk phase differs", t);
+    a.edges.clear();
+    b.edges.clear();
+}
+
+void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
+{
+    auto reference = make_machine(fw, "serial");
+    auto candidate = make_machine(fw, "dual");
+    for (auto* machine : { reference.get(), candidate.get() }) {
+        machine->finch.mount(FinchImage("scratch", std::vector<std::uint8_t>(2 * FinchImage::platter_size)));
+        machine->reset();
+    }
+    Monitor a(*reference), b(*candidate);
+    a.stress = b.stress = stress;
+    while (!reference->cpu.at_instruction_boundary() && reference->cpu.microsteps() < 10'000) {
+        reference->step();
+        candidate->step();
+    }
+    compare(a, b);
+    for (auto* machine : { reference.get(), candidate.get() }) {
+        machine->bus.load_ram(0x2000, program);
+        machine->cpu.set_pc(0x2000);
+    }
+    const auto target = stress ? 470'000u : 5'237'569u;
+    std::uint32_t seed = 2026;
+    while (reference->cpu.microsteps() < target) {
+        seed = 1664525u * seed + 1013904223u;
+        auto chunk = std::min<std::uint64_t>(target - reference->cpu.microsteps(), 1 + seed % 13763);
+        if (stress && chunk > 5000) {
+            reference->run_slice(chunk);
+            candidate->run_slice(chunk);
+        } else {
+            for (std::uint64_t i = 0; i < chunk; ++i)
+                reference->step();
+            for (std::uint64_t i = 0; i < chunk; ++i)
+                candidate->step();
+        }
+        compare(a, b);
+    }
+    require(reference->finch.image()->data == candidate->finch.image()->data, "disk contents", target);
+    if (!stress) {
+        require(reference->cpu.pc() == 0x201a && reference->cpu.reg(1) == 0 && !a.bytes.empty(),
+            "disk guest completion", target);
+    }
+    std::cout << "PASS " << (stress ? "MMIO, reset and disk exchange" : "Finch sector program") << ", "
+              << target << " compared CPU edges, " << a.bytes.size() << " dated DMA bytes\n";
+}
+}
+
+int main(int argc, char** argv)
+try {
+    if (argc != 4)
+        throw std::invalid_argument("Usage: cpp-finch-sync FIRMWARE SPEC FINCH_PROGRAM");
+    const auto firmware = Firmware::load(argv[1], argv[2]);
+    std::ifstream input(argv[3], std::ios::binary);
+    if (!input)
+        throw std::runtime_error("cannot open Finch program");
+    const std::vector<std::uint8_t> code { std::istreambuf_iterator<char>(input), {} };
+    run(firmware, code, false);
+    run(firmware, code, true);
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

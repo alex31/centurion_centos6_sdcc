@@ -53,6 +53,7 @@ tests-emulator-cpp: emulator-cpp
 		"$(ROOT)/run/cpu6-bare-sdcc" --gc-sections "$(TESTS)/cmd-mmio.c" -o "$$work/cmd.bin" && \
 		"$(OUT)/emulator-cpp/cpp-peripherals-probe" "$$firmware" "$$spec" "$$work/cmd.bin" && \
 		"$(ROOT)/run/cpu6-bare-sdcc" --gc-sections "$(TESTS)/finch.c" -o "$$work/finch.bin" && \
+		"$(OUT)/emulator-cpp/cpp-finch-sync" "$$firmware" "$$spec" "$$work/finch.bin" && \
 		$(PYTHON) "$(TESTS)/compare-finch.py" "$(OUT)/emulator-cpp/cpp-finch-probe" "$$firmware" "$$spec" "$$work/finch.bin"
 	$(PYTHON) "$(TESTS)/cpp-telnet.py" --image "$(APP_IMAGE)" --kermit --format-data
 	node "$(TESTS)/web-console.js" --native "$(APP_IMAGE)"
