@@ -3,7 +3,8 @@
 #include "finch.hpp"
 
 #include <algorithm>
-#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
@@ -18,22 +19,24 @@ struct Finch::Pipeline {
     void calculate();
     ~Pipeline();
     void submit(const FinchState& start, const FinchImage* disk, bool dma_finished);
-    void wait();
+    void collect();
 
     enum Phase { idle, running, ready, stop };
     static constexpr unsigned window = 4096;
-    // Only the worker touches shadow while running. The CPU thread publishes work
-    // and consumes its result through phase. All bookkeeping below worker is CPU-local.
+    // Publish a job and its result under the same mutex used to sleep on the predicates.
+    // The CPU owns the shadow between collect() and submit(); the worker owns it in between.
     Finch shadow;
     bool input {};
     unsigned predicted {};
-    std::atomic<Phase> phase {idle};
+    std::mutex gate;
+    std::condition_variable job_available, job_finished;
+    Phase phase {idle};
     std::thread worker;
 
     // CPU-thread fields. The live controller stays at start until the grant is committed.
     FinchState end_state {};
     std::uint64_t start {}, end {}, serial_until {};
-    bool granted {}, partial {};
+    bool pending {}, granted {}, partial {};
     std::uint64_t windows {}, committed_ticks {}, replayed_ticks {};
 
 };
@@ -73,17 +76,16 @@ Finch::Pipeline::Pipeline(Finch& live, bool threaded) : shadow(Shadow {}, live)
 {
     if (threaded) {
         worker = std::thread([this] {
+            std::unique_lock lock(gate);
             for (;;) {
-                auto command = phase.load(std::memory_order_acquire);
-                while (command != running && command != stop) {
-                    phase.wait(command, std::memory_order_relaxed);
-                    command = phase.load(std::memory_order_acquire);
-                }
-                if (command == stop)
+                job_available.wait(lock, [this] { return phase == running || phase == stop; });
+                if (phase == stop)
                     return;
+                lock.unlock();
                 calculate();
-                phase.store(ready, std::memory_order_release);
-                phase.notify_one();
+                lock.lock();
+                phase = ready;
+                job_finished.notify_one();
             }
         });
     }
@@ -103,19 +105,27 @@ void Finch::Pipeline::calculate()
         predicted = 0;
 }
 
-void Finch::Pipeline::wait()
+void Finch::Pipeline::collect()
 {
-    while (phase.load(std::memory_order_acquire) == running)
-        phase.wait(running, std::memory_order_relaxed);
+    if (!pending)
+        return;
+    if (worker.joinable()) {
+        std::unique_lock lock(gate);
+        job_finished.wait(lock, [this] { return phase == ready; });
+    }
+    pending = false;
 }
 
 Finch::Pipeline::~Pipeline()
 {
     if (!worker.joinable())
         return;
-    wait();
-    phase.store(stop, std::memory_order_release);
-    phase.notify_one();
+    collect();
+    {
+        std::lock_guard lock(gate);
+        phase = stop;
+    }
+    job_available.notify_one();
     worker.join();
 }
 
@@ -125,13 +135,16 @@ void Finch::Pipeline::submit(const FinchState& state, const FinchImage* disk, bo
     shadow.disk_ = disk;
     input = dma_finished;
     ++windows;
+    pending = true;
     if (!worker.joinable()) {
         calculate();
-        phase.store(ready, std::memory_order_relaxed);
         return;
     }
-    phase.store(running, std::memory_order_release);
-    phase.notify_one();
+    {
+        std::lock_guard lock(gate);
+        phase = running;
+    }
+    job_available.notify_one();
 }
 
 void Finch::enable_worker()
@@ -165,10 +178,9 @@ void Finch::synchronize()
     if (!pipeline_)
         return;
     auto& p = *pipeline_;
-    if (!p.granted && p.phase.load(std::memory_order_relaxed) == Pipeline::idle)
+    if (!p.granted && !p.pending)
         return;
-    p.wait();
-    p.phase.store(Pipeline::idle, std::memory_order_relaxed);
+    p.collect();
     if (p.granted) {
         const auto elapsed = cpu_.microsteps() - p.start;
         if (cpu_.microsteps() == p.end) {
@@ -198,16 +210,15 @@ void Finch::run_cpu(std::uint64_t cycles)
                 cycles -= n;
                 continue;
             }
-            if (p.phase.load(std::memory_order_relaxed) == Pipeline::idle) {
+            if (!p.pending) {
                 if (!safe_to_predict()) {
                     p.serial_until = now + 64;
                     continue;
                 }
                 p.submit(*this, disk_, cpu_.dma_finished());
             }
-            p.wait();
+            p.collect();
             const auto count = p.predicted;
-            p.phase.store(Pipeline::idle, std::memory_order_relaxed);
             if (!count) {
                 p.serial_until = now + 64;
                 continue;
