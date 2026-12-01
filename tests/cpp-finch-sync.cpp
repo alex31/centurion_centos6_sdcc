@@ -112,6 +112,9 @@ void check_index(const Firmware& firmware)
     for (unsigned clock = 1; clock <= Machine::nominal_clock; ++clock) {
         serial->cpu.run(1);
         const bool index = serial->finch.state_at_cpu_edge().index_;
+        constexpr unsigned bits_per_turn = FinchImage::track_size * 8;
+        const auto servo = std::uint64_t(clock) * bits_per_turn * 60 / Machine::nominal_clock;
+        require(index == (servo >= bits_per_turn && servo % bits_per_turn < 8), "index pulse width", clock);
         if (index && !previous) {
             const auto period = clock - last;
             require(period == 83'333 || period == 83'334, "index period outside one CPU edge", clock);

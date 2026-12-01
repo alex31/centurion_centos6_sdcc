@@ -1,6 +1,7 @@
 #include "machine.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -10,9 +11,24 @@
 
 int main(int argc, char** argv)
 try {
-    const bool late_mount = argc == 6 && std::string_view(argv[5]) == "--late-mount";
-    if (argc != 4 && argc != 5 && !late_mount)
-        throw std::invalid_argument("Usage: cpp-finch-probe FIRMWARE SPEC PROGRAM [DUMP [--late-mount]]");
+    if (argc < 4 || argc > 6)
+        throw std::invalid_argument("Usage: cpp-finch-probe FIRMWARE SPEC PROGRAM [DUMP [--late-mount|--mount-after=N]]");
+    unsigned mount_delay = 0;
+    if (argc == 6) {
+        std::string_view option(argv[5]);
+        if (option == "--late-mount") {
+            mount_delay = 107'593;
+        } else {
+            constexpr std::string_view prefix = "--mount-after=";
+            if (!option.starts_with(prefix))
+                throw std::invalid_argument("Unknown mount option");
+            option.remove_prefix(prefix.size());
+            const auto end = option.data() + option.size();
+            const auto parsed = std::from_chars(option.data(), end, mount_delay);
+            if (parsed.ec != std::errc{} || parsed.ptr != end)
+                throw std::invalid_argument("Expected a microcycle count after --mount-after=");
+        }
+    }
     const auto firmware = centurion::Firmware::load(argv[1], argv[2]);
     std::ifstream input(argv[3], std::ios::binary);
     if (!input)
@@ -23,9 +39,9 @@ try {
 
     centurion::Machine machine(firmware);
     using Image = centurion::FinchImage;
-    if (late_mount) {
+    if (mount_delay) {
         machine.reset();
-        for (unsigned i = 0; i < 107'593; ++i)
+        for (unsigned i = 0; i < mount_delay; ++i)
             machine.step();
     }
     machine.finch.mount(Image("scratch.ffi", std::vector<std::uint8_t>(2 * Image::platter_size)));
