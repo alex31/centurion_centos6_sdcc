@@ -119,6 +119,8 @@ make -j4 emulator-cpp
 run/centurion-system
 ```
 
+On this experimental branch, use `CENTURION_FINCH_CLOCK=3600 run/centurion-system` for the nominal 16.67 ms Finch revolution. The default retains the timing of the JavaScript reference. [Finch timing](emulator/README.md#finch-spindle-timing)
+
 For the JavaScript server, run `make emulator` followed by
 `run/centurion-system-js`. Both launchers accept an explicit disk image path.
 Build reports, executable maps and the mapping of installed regression

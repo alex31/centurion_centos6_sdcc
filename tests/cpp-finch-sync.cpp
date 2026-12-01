@@ -7,6 +7,7 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 using namespace centurion;
@@ -90,6 +91,46 @@ std::unique_ptr<Machine> make_machine(const Firmware& firmware, const char* mode
     return std::make_unique<Machine>(firmware);
 }
 
+bool nominal_spindle()
+{
+    const char* clock = std::getenv("CENTURION_FINCH_CLOCK");
+    return clock && std::string_view(clock) == "3600";
+}
+
+void check_index(const Firmware& firmware)
+{
+    // Observe every rising edge on the serial board. On the dual board run long
+    // windows and verify the pin immediately before and at each observed edge.
+    auto serial = make_machine(firmware, "serial");
+    auto dual = make_machine(firmware, "dual");
+    for (auto* machine : { serial.get(), dual.get() }) {
+        machine->finch.mount(FinchImage("rotation", std::vector<std::uint8_t>(FinchImage::platter_size)));
+        machine->reset();
+    }
+    bool previous = false;
+    unsigned turns = 0, last = 0, short_periods = 0, long_periods = 0;
+    for (unsigned clock = 1; clock <= Machine::nominal_clock; ++clock) {
+        serial->cpu.run(1);
+        const bool index = serial->finch.state_at_cpu_edge().index_;
+        if (index && !previous) {
+            const auto period = clock - last;
+            require(period == 83'333 || period == 83'334, "index period outside one CPU edge", clock);
+            short_periods += period == 83'333;
+            long_periods += period == 83'334;
+            dual->cpu.run(period - 1);
+            require(!dual->finch.state_at_cpu_edge().index_, "early dual-core index", clock - 1);
+            dual->cpu.run(1);
+            require(dual->finch.state_at_cpu_edge().index_, "late dual-core index", clock);
+            ++turns;
+            last = clock;
+        }
+        previous = index;
+    }
+    require(turns == 60 && last == Machine::nominal_clock, "spindle drift over one second", last);
+    std::cout << "PASS 60 revolutions in " << last << " CPU clocks: " << short_periods
+              << " periods of 83333 and " << long_periods << " of 83334\n";
+}
+
 void compare(Monitor& a, Monitor& b)
 {
     auto& x = a.machine;
@@ -104,7 +145,9 @@ void compare(Monitor& a, Monitor& b)
         "CPU memory differs", t);
     auto& fs = x.finch.state_at_cpu_edge();
     require(fs == y.finch.state_at_cpu_edge(), "Finch latches, RAM or ALU differ", t);
-    require(fs.rotation_ == t % (FinchImage::track_size * 8), "disk phase differs", t);
+    constexpr unsigned track_bits = FinchImage::track_size * 8;
+    const auto bit = nominal_spindle() ? t * track_bits * 60 / Machine::nominal_clock : t;
+    require(fs.rotation_ == bit % track_bits, "disk phase differs", t);
     a.edges.clear();
     b.edges.clear();
 }
@@ -128,7 +171,7 @@ void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
         machine->bus.load_ram(0x2000, program);
         machine->cpu.set_pc(0x2000);
     }
-    const auto target = stress ? 470'000u : 5'237'569u;
+    const auto target = stress ? 470'000u : 20'000'000u;
     std::uint32_t seed = 2026;
     while (reference->cpu.microsteps() < target) {
         seed = 1664525u * seed + 1013904223u;
@@ -137,20 +180,30 @@ void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
             reference->run_slice(chunk);
             candidate->run_slice(chunk);
         } else {
-            for (std::uint64_t i = 0; i < chunk; ++i)
+            const auto before = reference->cpu.microsteps();
+            for (std::uint64_t i = 0; i < chunk; ++i) {
                 reference->step();
-            for (std::uint64_t i = 0; i < chunk; ++i)
+                if (!stress && reference->cpu.at_instruction_boundary() && reference->cpu.pc() == 0x201a)
+                    break;
+            }
+            const auto elapsed = reference->cpu.microsteps() - before;
+            for (std::uint64_t i = 0; i < elapsed; ++i)
                 candidate->step();
         }
         compare(a, b);
+        if (!stress && reference->cpu.at_instruction_boundary() && reference->cpu.pc() == 0x201a)
+            break;
     }
-    require(reference->finch.image()->data == candidate->finch.image()->data, "disk contents", target);
+    const auto finished = reference->cpu.microsteps();
+    if (!stress && !nominal_spindle())
+        require(finished == 5'237'569, "legacy timing", finished);
+    require(reference->finch.image()->data == candidate->finch.image()->data, "disk contents", finished);
     if (!stress) {
         require(reference->cpu.pc() == 0x201a && reference->cpu.reg(1) == 0 && !a.bytes.empty(),
-            "disk guest completion", target);
+            "disk guest completion", finished);
     }
     std::cout << "PASS " << (stress ? "MMIO, reset and disk exchange" : "Finch sector program") << ", "
-              << target << " compared CPU edges, " << a.bytes.size() << " dated DMA bytes\n";
+              << finished << " compared CPU edges, " << a.bytes.size() << " dated DMA bytes\n";
 }
 }
 
@@ -163,6 +216,8 @@ try {
     if (!input)
         throw std::runtime_error("cannot open Finch program");
     const std::vector<std::uint8_t> code { std::istreambuf_iterator<char>(input), {} };
+    if (nominal_spindle())
+        check_index(firmware);
     run(firmware, code, false);
     run(firmware, code, true);
 } catch (const std::exception& e) {
