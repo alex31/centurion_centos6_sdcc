@@ -91,7 +91,7 @@ private:
     inline void map_memory_address() noexcept;
     friend struct CompiledCore;
     friend class Finch;
-    Finch* parallel_finch_ {};
+    Finch* scheduled_finch_ {};
     void run_core(std::uint64_t);
     void step_core();
     void change_dma_end(bool);

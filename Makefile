@@ -49,7 +49,7 @@ COMPILE_CORE = $(COMPILE) $(CORE_PROFILE) $(PROFILE_NAME)
 LINK = $(CXX) -pthread $(CXXFLAGS) $(ARCHFLAGS) $(CORE_PROFILE) $(LDFLAGS)
 CONTROL_STORE_FLAGS := $(if $(filter embed,$(CONTROL_STORE)),-DCPU6_USE_EMBED --embed-dir="$(CONFIG)")
 GENERATED_DECODER_INPUTS := $(addprefix $(CONFIG)/,cpu6-control-store.rom cpu6-control-store.inc addresses.inc)
-SOURCES := cpu6-compiled.cpp cpu6.cpp cpu6-step.cpp backplane.cpp cmd.cpp crt.cpp finch.cpp finch-worker.cpp firmware.cpp hawk.cpp machine.cpp mux.cpp peripherals.cpp terminal.cpp
+SOURCES := cpu6-compiled.cpp cpu6.cpp cpu6-step.cpp backplane.cpp cmd.cpp crt.cpp finch.cpp finch-idle.cpp finch-worker.cpp firmware.cpp hawk.cpp machine.cpp mux.cpp peripherals.cpp terminal.cpp
 OBJECTS := $(addprefix $(OUT)/,$(SOURCES:.cpp=.o))
 BLOCKS := $(addprefix $(OUT)/cpu6-block-,0.o 1.o 2.o 3.o 4.o 5.o 6.o 7.o)
 OBJECTS += $(BLOCKS)
@@ -94,7 +94,7 @@ $(OUT)/headless.o: headless.cpp $(CONFIG)/build-flags | $(OUT)
 	$(COMPILE) $(FRONTEND_FLAGS) $(NODE_CPPFLAGS) -c $< -o $@
 
 $(CONFIG)/build-flags $(GENERATED_DECODER_INPUTS) $(CONFIG)/finch-poll.inc &: FORCE prepare-aot.py | $(OUT)
-	python3 prepare-aot.py "$(CONFIG)" "$(FIRMWARE_JSON)" "$(CXX) $(shell $(CXX) -dumpfullversion -dumpversion) $(COMPILE_FLAGS) $(NODE_CPPFLAGS) $(CONTROL_STORE) $(PGO_MODE) $(PGO_DATA) $(if $(filter train,$(PGO_MODE)),$(FIRMWARE_JSON) $(PGO_SPEC) $(PGO_IMAGE))" "$(CONTROL_STORE)"
+	python3 prepare-aot.py "$(CONFIG)" "$(FIRMWARE_JSON)" "$(CXX) $(shell $(CXX) -dumpfullversion -dumpversion) $(COMPILE_FLAGS) $(NODE_CPPFLAGS) $(CONTROL_STORE) $(PGO_MODE) $(PGO_DATA) $(if $(filter train,$(PGO_MODE)),$(FIRMWARE_JSON) $(PGO_SPEC) $(PGO_IMAGE) $(PGO_FINCH_PROGRAM))" "$(CONTROL_STORE)"
 
 $(BLOCKS): $(OUT)/cpu6-block-%.o: cpu6-block.cpp $(CONFIG)/build-flags $(GENERATED_DECODER_INPUTS)
 	$(COMPILE_CORE) $(CONTROL_STORE_FLAGS) -fno-lto -DCPU6_BUILD_BLOCK=$* -c $< -o $@
@@ -127,8 +127,18 @@ train-profile: $(PGO_DATA)/ready
 empty :=
 space := $(empty) $(empty)
 input_dep = $(subst $(space),\ ,$(1))
-$(PGO_DATA)/ready: $(BOOT_PROBE) train-pgo.py $(call input_dep,$(FIRMWARE_JSON)) $(call input_dep,$(PGO_SPEC)) $(call input_dep,$(PGO_IMAGE))
-	python3 train-pgo.py "$(PGO_DATA)" "$(BOOT_PROBE)" "$(FIRMWARE_JSON)" "$(PGO_SPEC)" "$(PGO_IMAGE)"
+SDK := $(ROOT)/build/out/toolchain
+SDK_TOOLS := $(addprefix $(SDK)/sdcc-cpu6/bin/,sdcc sdcpp) $(addprefix $(SDK)/bin/,asee200 ldee200)
+FINCH_LIBS := $(SDK)/lib/cpu6/libbaremetal-sdcc.a $(SDK)/lib/cpu6/libcompiler-sdcc.a
+FINCH_INPUTS := $(ROOT)/tests/finch.c $(ROOT)/baremetal/crt0.s $(ROOT)/baremetal/console.c
+FINCH_DRIVERS := $(ROOT)/run/cpu6-bare-sdcc $(ROOT)/run/cpu6-ld $(addprefix $(ROOT)/scripts/,cpu6_object.py cpu6_gc.py cpu6_lto.py cpu6_provenance.py)
+ifeq ($(wildcard $(SDK_TOOLS) $(FINCH_LIBS) $(FINCH_INPUTS)),$(SDK_TOOLS) $(FINCH_LIBS) $(FINCH_INPUTS))
+PGO_FINCH_PROGRAM ?= $(OUT)/pgo-finch.bin
+$(OUT)/pgo-finch.bin: $(FINCH_INPUTS) $(wildcard $(ROOT)/baremetal/include/*.h) $(FINCH_DRIVERS) $(SDK_TOOLS) $(FINCH_LIBS) $(wildcard $(SDK)/lib/cpu6/libint48-sdcc.a) | $(OUT)
+	"$(ROOT)/run/cpu6-bare-sdcc" --gc-sections "$<" -o "$@"
+endif
+$(PGO_DATA)/ready: $(BOOT_PROBE) train-pgo.py $(call input_dep,$(FIRMWARE_JSON)) $(call input_dep,$(PGO_SPEC)) $(call input_dep,$(PGO_IMAGE)) $(if $(PGO_FINCH_PROGRAM),$(FINCH_PROBE) $(call input_dep,$(PGO_FINCH_PROGRAM)))
+	python3 train-pgo.py "$(PGO_DATA)" "$(BOOT_PROBE)" "$(FIRMWARE_JSON)" "$(PGO_SPEC)" "$(PGO_IMAGE)" $(if $(PGO_FINCH_PROGRAM),"$(FINCH_PROBE)" "$(PGO_FINCH_PROGRAM)")
 endif
 
 $(OUT):

@@ -95,6 +95,14 @@ void Finch::load_microcode(const Firmware& firmware)
             word[chip] = parts[chip][i];
         rom_[i] = MicroInstruction::decode(word);
     }
+    // Check decoded behavior even when a different firmware pack supplied the ROM.
+    // These rows may only change internal ALU, flag and sequencer state; their
+    // inputs are constants or host signals that are reconciled on the CPU thread.
+    idle_rows_safe_ = std::ranges::all_of(poll_addresses, [this](unsigned pc) {
+        const auto& op = rom_[pc];
+        return (op.source == 11 || op.source == 15) && op.destination == 15 &&
+               !op.increment_address && !op.start_dma && !op.reset_crc && !op.enable_crc && !op.crc_out;
+    });
     // A runtime pack can differ from the build-time pack at any of the polling addresses.
     compiled_poll_ = true;
 #define FINCH_POLL(addr, ...) compiled_poll_ &= rom_[addr] == MicroInstruction::decode({ __VA_ARGS__ });
@@ -126,7 +134,7 @@ void Finch::reset()
 
 std::uint8_t Finch::read(unsigned address)
 {
-    synchronize();
+    synchronize(true);
     if (address == 0) {
         to_host_ = false;
         return system_data_;
@@ -136,7 +144,7 @@ std::uint8_t Finch::read(unsigned address)
 
 void Finch::write(unsigned address, std::uint8_t value)
 {
-    synchronize();
+    synchronize(true);
     if (address == 0) {
         system_data_ = value;
         from_host_ = true;
@@ -147,7 +155,7 @@ void Finch::write(unsigned address, std::uint8_t value)
 
 void Finch::step_dma(Cpu6& cpu)
 {
-    synchronize();
+    synchronize(true);
     if (std::exchange(dma_cycle_, false)) {
         const auto address = cpu.physical_address();
         if (dma_read_) {
@@ -170,12 +178,12 @@ void Finch::update_track_base() noexcept
     track_base_ = track_ * FinchImage::track_size + head * FinchImage::platter_size;
 }
 
-void Finch::advance_rotation()
+void FinchState::advance_rotation(bool nominal_spindle)
 {
     if (++rotation_ == FinchImage::track_size * 8) {
         rotation_ = 0;
         index_ = true;
-    } else if (rotation_ == (nominal_spindle_ ? 8u : 10u)) {
+    } else if (rotation_ == (nominal_spindle ? 8u : 10u)) {
         // The CDC 9410 index pulse spans one nominal byte clock (1.24 us).
         index_ = false;
     }
@@ -207,20 +215,21 @@ void Finch::write_track_byte(unsigned offset, std::uint8_t value) noexcept
 
 void Finch::tick(unsigned)
 {
-    synchronize();
+    if (idle_period_ || pipeline_)
+        synchronize();
     advance_tick(cpu_.dma_finished());
 }
 
 void Finch::advance_tick(bool dma_finished)
 {
-    advance_rotation();
+    advance_rotation(nominal_spindle_);
     clock_controller(dma_finished);
     if (!nominal_spindle_)
         return;
 
     // 13,440 byte clocks per revolution at 60 revolutions/second. Keep the
     // fractional phase across CPU edges, controller resets and media changes.
-    constexpr unsigned servo_hz = FinchImage::track_size * 8 * (3600 / 60);
+    constexpr unsigned servo_hz = FinchImage::servo_hz;
     constexpr unsigned cpu_hz = Machine::nominal_clock;
     static_assert(servo_hz > cpu_hz && servo_hz < 2 * cpu_hz);
     servo_remainder_ += servo_hz - cpu_hz;
@@ -230,7 +239,7 @@ void Finch::advance_tick(bool dma_finished)
             suppressed_output_ = true;
             return;
         }
-        advance_rotation();
+        advance_rotation(nominal_spindle_);
         // Preserve the phase relationship across unit selects. Changing the PROM
         // clock at selection can make the firmware poll between every index pulse.
         clock_controller(dma_finished);

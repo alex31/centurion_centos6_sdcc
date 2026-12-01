@@ -23,8 +23,18 @@ the parent project's image validator. It drives the same machine directly
 at maximum speed. The compiler regression probes use the C++ test sources
 from the parent checkout.
 
+### Finch execution
+
+The default `CENTURION_FINCH_MODE=auto` follows the speed selected in the web console. **Real time (5 MHz)** and custom paced rates use a single emulation thread. **Maximum speed** enables a Finch worker. At a speed change the event-loop thread brings the controller to the current CPU6 edge before creating or joining the worker. The native WebSocket state exposes the active worker as the boolean `finchWorker`.
+
+In either speed mode, the emulator checks the polling microinstructions against the loaded firmware and verifies that the ALU, sequencer, timing PROM state and flag repeat with the current inputs. It advances complete verified periods arithmetically and executes the residual servo edges at the next observation. Rotation, index, sector timing and fractional spindle phase continue throughout the wait. MMIO, reset, media changes and changes of DMA completion reconcile the controller. After MMIO or DMA service, the automatic worker waits for a quiet window before resuming lookahead.
+
+Set `CENTURION_FINCH_MODE=serial`, `inline` or `dual` to force the original per-edge, inline-lookahead or threaded-lookahead implementations, respectively, across speed changes. These modes are also useful for differential tests.
+
+With the parent SDK installed, GCC training includes the program built from `tests/finch.c`. Set `PGO_FINCH_PROGRAM` to the absolute path of a compatible prebuilt bare-metal probe to supply it separately. Set `PGO_FINCH_PROGRAM=` to train on CENTOS alone.
+
 ### Finch spindle timing
 
-By default the CPU6 and Finch use separate host threads and the spindle makes 60 revolutions per emulated second (3,600 RPM). Set `CENTURION_FINCH_MODE=serial` to run both devices on one thread. The 13,440 bytes per track give a 6,451,200 Hz servo clock. A fractional accumulator schedules every servo edge on the 5 MHz CPU6 timeline. The spindle and controller timing PROM process both edges when two fall in one CPU6 microcycle. The PROM keeps this cadence across unit selections so polling can see the index pulse. The pulse lasts eight servo edges, one nominal byte clock. The accumulator follows the spindle across controller resets and media changes, including in the dual-core worker's snapshots.
+The spindle makes 60 revolutions per emulated second (3,600 RPM). The 13,440 bytes per track give a 6,451,200 Hz servo clock. A fractional accumulator schedules the servo edges on the 5 MHz CPU6 timeline. The spindle and controller timing PROM remain in phase across unit selections so polling can see the index pulse. The pulse lasts eight servo edges, one nominal byte clock. The accumulator follows the spindle across controller resets and media changes, including in the dual-core worker's snapshots.
 
 Set `CENTURION_FINCH_CLOCK=legacy` to use one servo edge per CPU6 microcycle for comparison with the JavaScript model. At nominal speed, tests observe 40 index intervals of 83,333 CPU6 microcycles and 20 of 83,334 over one simulated second. The format/read/write probe also rereads all 29 logical sectors after both an initial and a late mount. Raw inter-sector and record placement can vary with initial angular phase. This calibration covers the rotation period and byte rate. [CDC 9410 drive specification](https://bitsavers.org/pdf/cdc/discs/finch/7765331A_9410-1F_Finch_Product_Specification_Oct80.pdf#page=9)

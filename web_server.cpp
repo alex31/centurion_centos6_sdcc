@@ -144,6 +144,7 @@ std::string make_snapshot(const Runtime& runtime)
         { "running", runtime.running() },
         { "rate", runtime.rate() },
         { "speed", speed_name(runtime.speed()) },
+        { "finchWorker", runtime.machine.finch.has_worker() },
         { "speedFactor", factor ? json::value(*factor) : json::value(nullptr) },
         { "pc", cpu.pc() },
         { "microsteps", cpu.microsteps() },

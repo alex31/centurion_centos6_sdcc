@@ -83,6 +83,7 @@ void Runtime::set_speed(Speed speed)
         throw std::invalid_argument("Custom speed requires a cycle rate");
     if (speed == speed_)
         return;
+    machine.finch.set_maximum_speed(speed == Speed::Maximum);
     speed_ = speed;
     rate_ = 100'000;
     reset_timing();
@@ -94,6 +95,7 @@ void Runtime::set_rate(unsigned cycles)
 {
     if (cycles == 0 || cycles > 150'000)
         throw std::invalid_argument("Unsupported cycle rate");
+    machine.finch.set_maximum_speed(false);
     rate_ = cycles;
     speed_ = Speed::Custom;
     reset_timing();

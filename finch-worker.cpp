@@ -18,7 +18,7 @@ struct Finch::Pipeline {
     Pipeline(Finch& live, bool threaded);
     void calculate();
     ~Pipeline();
-    void submit(const FinchState& start, const FinchImage* disk, bool dma_finished);
+    void submit(Finch& live, const FinchState& start);
     void collect();
 
     enum Phase { idle, running, ready, stop };
@@ -37,8 +37,6 @@ struct Finch::Pipeline {
     FinchState end_state {};
     std::uint64_t start {}, end {}, serial_until {};
     bool pending {}, granted {}, partial {};
-    std::uint64_t windows {}, committed_ticks {}, replayed_ticks {};
-
 };
 
 Finch::Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware)
@@ -113,6 +111,7 @@ void Finch::Pipeline::collect()
         std::unique_lock lock(gate);
         job_finished.wait(lock, [this] { return phase == ready; });
     }
+    shadow.disk_ = nullptr;
     pending = false;
 }
 
@@ -129,12 +128,12 @@ Finch::Pipeline::~Pipeline()
     worker.join();
 }
 
-void Finch::Pipeline::submit(const FinchState& state, const FinchImage* disk, bool dma_finished)
+void Finch::Pipeline::submit(Finch& live, const FinchState& state)
 {
     static_cast<FinchState&>(shadow) = state;
-    shadow.disk_ = disk;
-    input = dma_finished;
-    ++windows;
+    shadow.disk_ = live.disk_;
+    input = live.cpu_.dma_finished();
+    ++live.stats_.windows;
     pending = true;
     if (!worker.joinable()) {
         calculate();
@@ -150,58 +149,118 @@ void Finch::Pipeline::submit(const FinchState& state, const FinchImage* disk, bo
 void Finch::enable_worker()
 {
     const auto* mode = std::getenv("CENTURION_FINCH_MODE");
-    const std::string_view selected = mode ? mode : "dual";
+    const std::string_view selected = mode ? mode : "auto";
     if (selected == "serial")
         return;
-    if (selected != "dual" && selected != "inline")
-        throw std::invalid_argument("CENTURION_FINCH_MODE must be dual, inline or serial");
-    pipeline_ = std::make_unique<Pipeline>(*this, selected == "dual");
-    cpu_.parallel_finch_ = this;
+    automatic_ = selected == "auto";
+    if (!automatic_ && selected != "dual" && selected != "inline")
+        throw std::invalid_argument("CENTURION_FINCH_MODE must be auto, dual, inline or serial");
+    pipeline_ = std::make_unique<Pipeline>(*this, automatic_ || selected == "dual");
+    cpu_.scheduled_finch_ = this;
+}
+
+bool Finch::has_worker() const noexcept
+{
+    return pipeline_ && pipeline_->worker.joinable();
+}
+
+void Finch::set_maximum_speed(bool maximum)
+{
+    if (!automatic_ || maximum == has_worker())
+        return;
+    synchronize();
+    if (maximum)
+        pipeline_ = std::make_unique<Pipeline>(*this, true);
+    else
+        pipeline_.reset();
+    next_idle_check_ = cpu_.microsteps();
 }
 
 Finch::~Finch()
 {
-    if (pipeline_) {
+    if (cpu_.scheduled_finch_ == this) {
         synchronize();
         if (std::getenv("CENTURION_FINCH_STATS"))
             std::fprintf(stderr, "Finch clocks %llu, windows %llu, committed %llu, replayed %llu\n",
                          static_cast<unsigned long long>(cpu_.microsteps()),
-                         static_cast<unsigned long long>(pipeline_->windows),
-                         static_cast<unsigned long long>(pipeline_->committed_ticks),
-                         static_cast<unsigned long long>(pipeline_->replayed_ticks));
-        cpu_.parallel_finch_ = nullptr;
+                         static_cast<unsigned long long>(stats_.windows),
+                         static_cast<unsigned long long>(stats_.committed),
+                         static_cast<unsigned long long>(stats_.replayed));
+        if (automatic_ && std::getenv("CENTURION_FINCH_STATS"))
+            std::fprintf(stderr, "Finch deferred idle clocks %llu\n", static_cast<unsigned long long>(stats_.idle));
+        cpu_.scheduled_finch_ = nullptr;
     }
 }
 
-void Finch::synchronize()
+void Finch::synchronize(bool host_transfer)
 {
+    if (idle_period_) {
+        finish_idle();
+        // An observation can change a latch (including the end-of-slice sample).
+        // Let the loop settle before proving recurrence or asking the worker.
+        next_idle_check_ = cpu_.microsteps() + 64;
+        if (pipeline_)
+            pipeline_->serial_until = std::max(pipeline_->serial_until, next_idle_check_);
+    }
     if (!pipeline_)
         return;
     auto& p = *pipeline_;
+    // A window begun between successive status polls or DMA grants is usually
+    // thrown away. Keep servicing the bus locally until one quiet window elapses.
+    if (automatic_ && host_transfer)
+        p.serial_until = cpu_.microsteps() + Pipeline::window;
     if (!p.granted && !p.pending)
         return;
     p.collect();
     if (p.granted) {
         const auto elapsed = cpu_.microsteps() - p.start;
         if (cpu_.microsteps() == p.end) {
-            p.committed_ticks += elapsed;
+            stats_.committed += elapsed;
             static_cast<FinchState&>(*this) = p.end_state;
         } else {
-            p.replayed_ticks += elapsed;
+            stats_.replayed += elapsed;
             for (std::uint64_t i = 0; i < elapsed; ++i)
                 advance_tick(cpu_.dma_finished());
         }
         p.granted = false;
         bus_.enable_fast_clock(clock_slot_, true);
     }
-    p.serial_until = cpu_.microsteps() + 64;
+    p.serial_until = std::max(p.serial_until, cpu_.microsteps() + 64);
 }
 
 void Finch::run_cpu(std::uint64_t cycles)
 {
-    auto& p = *pipeline_;
     while (cycles) {
         const auto now = cpu_.microsteps();
+        if (automatic_ && !idle_period_ && (!pipeline_ || !pipeline_->granted) && now >= next_idle_check_) {
+            // Space out failed probes while firmware is outside a stationary polling loop.
+            next_idle_check_ = now + 128;
+            idle_period_ = find_idle_period();
+            if (idle_period_) {
+                if (pipeline_)
+                    pipeline_->collect();
+                idle_start_ = now;
+                bus_.enable_fast_clock(clock_slot_, false);
+            }
+        }
+        if (idle_period_) {
+            constexpr std::uint64_t limit = 1u << 30;
+            // An input inside run_core can wake the Finch. Revisit the policy
+            // promptly even for callers that submit a very large CPU budget.
+            const auto n = std::min({cycles, limit - (now - idle_start_), std::uint64_t{Pipeline::window}});
+            cpu_.run_core(n);
+            cycles -= n;
+            if (idle_period_ && cpu_.microsteps() - idle_start_ == limit)
+                finish_idle();
+            continue;
+        }
+        if (!pipeline_) {
+            const auto n = std::min(cycles, next_idle_check_ - now);
+            cpu_.run_core(n);
+            cycles -= n;
+            continue;
+        }
+        auto& p = *pipeline_;
         if (!p.granted) {
             if (now < p.serial_until || dma_requested) {
                 const auto boundary = now < p.serial_until ? p.serial_until - now : 64;
@@ -215,7 +274,7 @@ void Finch::run_cpu(std::uint64_t cycles)
                     p.serial_until = now + 64;
                     continue;
                 }
-                p.submit(*this, disk_, cpu_.dma_finished());
+                p.submit(*this, *this);
             }
             p.collect();
             const auto count = p.predicted;
@@ -230,19 +289,20 @@ void Finch::run_cpu(std::uint64_t cycles)
             p.partial = count < Pipeline::window;
             bus_.enable_fast_clock(clock_slot_, false);
             if (!p.partial)
-                p.submit(p.end_state, disk_, cpu_.dma_finished());
+                p.submit(*this, p.end_state);
         }
         const auto n = std::min(cycles, p.end - now);
         cpu_.run_core(n);
         cycles -= n;
-        // An input arriving inside run_core can already have reconciled and revoked this grant.
-        if (p.granted && cpu_.microsteps() == p.end) {
-            p.committed_ticks += p.end - p.start;
-            static_cast<FinchState&>(*this) = p.end_state;
-            p.granted = false;
+        // An input or a change of execution policy inside run_core may revoke the grant.
+        auto* active = pipeline_.get();
+        if (active && active->granted && cpu_.microsteps() == active->end) {
+            stats_.committed += active->end - active->start;
+            static_cast<FinchState&>(*this) = active->end_state;
+            active->granted = false;
             bus_.enable_fast_clock(clock_slot_, true);
-            if (p.partial)
-                p.serial_until = p.end + 64;
+            if (active->partial)
+                active->serial_until = active->end + 64;
         }
     }
 }

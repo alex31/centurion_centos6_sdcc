@@ -16,6 +16,7 @@ namespace centurion
 
 struct FinchImage {
     static constexpr unsigned track_size = 13'440;
+    static constexpr unsigned servo_hz = track_size * 8 * 60;
     static constexpr unsigned cylinders = 605;
     static constexpr unsigned platter_size = track_size * cylinders;
 
@@ -74,6 +75,8 @@ struct FinchState
     bool index_ {}, crc_enabled_ {}, crc_out_ {}, flag_ {}, data_not_equal_ {};
     bool to_host_ {}, from_host_ {}, status_2_ {}, busy_ {};
     bool dma_read_ {}, dma_active_ {}, dma_cycle_ {};
+    void advance_rotation(bool nominal_spindle);
+    void skip_rotation(std::uint64_t servo_edges, bool nominal_spindle);
     bool operator==(const FinchState&) const = default;
 };
 
@@ -103,6 +106,9 @@ public:
 
     // The JS server samples the Finch bus once at the end of a CPU slice.
     void sample_signals();
+    // Called at a speed change on the machine's event-loop thread.
+    void set_maximum_speed(bool maximum);
+    [[nodiscard]] bool has_worker() const noexcept;
     ~Finch() override;
     // A debugger or verifier may inspect all controller latches at this CPU edge.
     const FinchState& state_at_cpu_edge() { synchronize(); return *this; }
@@ -110,18 +116,20 @@ public:
 private:
     friend class Machine;
     void enable_worker();
-    void synchronize();
+    void synchronize(bool host_transfer = false);
     friend class Cpu6;
     struct Pipeline;
     struct Shadow {};
     Finch(Shadow, const Finch& live);
     void run_cpu(std::uint64_t cycles);
+    static constexpr std::array<unsigned, 3> poll_addresses {0x2b5, 0x2b6, 0x2b8};
+    unsigned find_idle_period();
+    void finish_idle();
     void advance_tick(bool dma_finished);
     void clock_controller(bool dma_finished);
     bool safe_to_predict() const noexcept;
     void load_microcode(const Firmware& firmware);
     void update_track_base() noexcept;
-    void advance_rotation();
     [[nodiscard]] std::uint8_t read_track_byte(unsigned offset) const noexcept;
     void write_track_byte(unsigned offset, std::uint8_t value) noexcept;
     std::uint8_t read_source(const MicroInstruction& op, bool dma_finished);
@@ -140,6 +148,12 @@ private:
     const FinchImage* disk_ {};
     bool forecast_only_ {}, suppressed_output_ {};
     bool nominal_spindle_ {};
+    bool automatic_ {}, idle_rows_safe_ {};
+    unsigned idle_period_ {};
+    std::uint64_t idle_start_ {}, next_idle_check_ {};
+    struct {
+        std::uint64_t windows {}, committed {}, replayed {}, idle {};
+    } stats_;
     std::unique_ptr<Pipeline> pipeline_;
 };
 

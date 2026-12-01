@@ -138,8 +138,8 @@ void Cpu6::dma_interrupt(const DmaDevice& device, bool on)
 
 void Cpu6::request_dma(DmaDevice& device)
 {
-    if (parallel_finch_ && &device == parallel_finch_)
-        parallel_finch_->synchronize();
+    if (scheduled_finch_ && &device == scheduled_finch_)
+        scheduled_finch_->synchronize();
     device.dma_requested = true;
     dma_pending();
 }
@@ -194,22 +194,22 @@ void Cpu6::dma_write(std::uint8_t value)
 
 void Cpu6::step()
 {
-    if (parallel_finch_)
-        parallel_finch_->synchronize();
+    if (scheduled_finch_)
+        scheduled_finch_->synchronize();
     step_core();
 }
 
 void Cpu6::change_dma_end(bool value)
 {
-    if (parallel_finch_)
-        parallel_finch_->synchronize();
+    if (scheduled_finch_)
+        scheduled_finch_->synchronize();
     dma_end_ = value;
 }
 
 void Cpu6::run(std::uint64_t cycles)
 {
-    if (parallel_finch_)
-        parallel_finch_->run_cpu(cycles);
+    if (scheduled_finch_)
+        scheduled_finch_->run_cpu(cycles);
     else
         run_core(cycles);
 }
