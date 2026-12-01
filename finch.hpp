@@ -65,6 +65,7 @@ struct FinchState
     Sequencer sequencer_;
     int selected_unit_ { -1 };
     unsigned track_ { 7 }, rotation_ {}, track_base_ {};
+    unsigned servo_remainder_ {};
     unsigned sector_start_ {}, sector_byte_ {};
     std::uint16_t address_ {}, sector_reload_ {}, crc_ {};
     std::uint8_t system_data_ {}, drive_control_1_ {}, drive_control_2_ {};
@@ -116,6 +117,7 @@ private:
     Finch(Shadow, const Finch& live);
     void run_cpu(std::uint64_t cycles);
     void advance_tick(bool dma_finished);
+    void clock_controller(bool dma_finished);
     bool safe_to_predict() const noexcept;
     void load_microcode(const Firmware& firmware);
     void update_track_base() noexcept;
@@ -137,6 +139,7 @@ private:
     std::function<void(DmaByte)> dma_observer_;
     const FinchImage* disk_ {};
     bool forecast_only_ {}, suppressed_output_ {};
+    bool nominal_spindle_ {};
     std::unique_ptr<Pipeline> pipeline_;
 };
 

@@ -41,6 +41,11 @@ struct Finch::Pipeline {
 Finch::Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware)
     : cpu_(cpu), bus_(bus)
 {
+    const auto* clock = std::getenv("CENTURION_FINCH_CLOCK");
+    const std::string_view selected_clock = clock ? clock : "legacy";
+    if (selected_clock != "legacy" && selected_clock != "3600")
+        throw std::invalid_argument("CENTURION_FINCH_CLOCK must be 3600 or legacy");
+    nominal_spindle_ = selected_clock == "3600";
     load_microcode(firmware);
     bus.attach(*this, 0x3f800, 2);
     cpu.attach_dma(*this);
@@ -49,7 +54,7 @@ Finch::Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware)
 
 Finch::Finch(Shadow, const Finch& live)
     : compiled_poll_(live.compiled_poll_), cpu_(live.cpu_), rom_(live.rom_), timing_rom_(live.timing_rom_),
-      bus_(live.bus_), forecast_only_(true)
+      bus_(live.bus_), forecast_only_(true), nominal_spindle_(live.nominal_spindle_)
 {
 }
 

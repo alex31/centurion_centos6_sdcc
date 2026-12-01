@@ -1,6 +1,7 @@
 // C++ port of CenRE. Copyright (c) 2023 Meisaka Yukara.
 // Distributed under the CenRE License in LICENSE.txt.
 #include "finch.hpp"
+#include "machine.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -212,6 +213,32 @@ void Finch::tick(unsigned)
 void Finch::advance_tick(bool dma_finished)
 {
     advance_rotation();
+    clock_controller(dma_finished);
+    if (!nominal_spindle_)
+        return;
+
+    // 13,440 byte clocks per revolution at 60 revolutions/second. Keep the
+    // fractional phase across CPU edges, controller resets and media changes.
+    constexpr unsigned servo_hz = FinchImage::track_size * 8 * (3600 / 60);
+    constexpr unsigned cpu_hz = Machine::nominal_clock;
+    static_assert(servo_hz > cpu_hz && servo_hz < 2 * cpu_hz);
+    servo_remainder_ += servo_hz - cpu_hz;
+    if (servo_remainder_ >= cpu_hz) {
+        servo_remainder_ -= cpu_hz;
+        if (forecast_only_ && !safe_to_predict()) {
+            suppressed_output_ = true;
+            return;
+        }
+        advance_rotation();
+        // Follow every additional media edge while the mounted Finch is selected.
+        // The unselected controller keeps its original free-running cadence.
+        if (selected_unit_ == 1 && disk_)
+            clock_controller(dma_finished);
+    }
+}
+
+void Finch::clock_controller(bool dma_finished)
+{
     const auto previous = timing_state_ & 127;
     if (selected_unit_ == 1 && disk_) {
         const auto& op = rom_[sequencer_.pc];
