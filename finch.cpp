@@ -175,7 +175,8 @@ void Finch::advance_rotation()
     if (++rotation_ == FinchImage::track_size * 8) {
         rotation_ = 0;
         index_ = true;
-    } else if (rotation_ == 10) {
+    } else if (rotation_ == (nominal_spindle_ ? 8u : 10u)) {
+        // The CDC 9410 index pulse spans one nominal byte clock (1.24 us).
         index_ = false;
     }
 
@@ -230,10 +231,9 @@ void Finch::advance_tick(bool dma_finished)
             return;
         }
         advance_rotation();
-        // Follow every additional media edge while the mounted Finch is selected.
-        // The unselected controller keeps its original free-running cadence.
-        if (selected_unit_ == 1 && disk_)
-            clock_controller(dma_finished);
+        // Preserve the phase relationship across unit selects. Changing the PROM
+        // clock at selection can make the firmware poll between every index pulse.
+        clock_controller(dma_finished);
     }
 }
 
