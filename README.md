@@ -119,7 +119,7 @@ make -j4 emulator-cpp
 run/centurion-system
 ```
 
-On this experimental branch, use `CENTURION_FINCH_CLOCK=3600 run/centurion-system` for the nominal 16.67 ms Finch revolution. Select **Real time (5 MHz)** in the web console to pace the CPU to wall time. The default retains the timing of the JavaScript reference. [Finch timing](emulator/README.md#finch-spindle-timing)
+The native emulator runs the CPU6 and Finch controller on separate host threads by default. Each Finch revolution takes 16.67 ms of simulated time (3,600 RPM). Select **Real time (5 MHz)** in the web console to pace the CPU to wall time. [Finch timing and compatibility settings](emulator/README.md#finch-spindle-timing)
 
 For the JavaScript server, run `make emulator` followed by
 `run/centurion-system-js`. Both launchers accept an explicit disk image path.

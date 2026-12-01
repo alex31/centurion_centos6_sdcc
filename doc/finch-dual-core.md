@@ -4,7 +4,7 @@ Le moteur expérimental divise presque par deux le temps de `XSIEVE` et de `RUNT
 
 ## Mesures
 
-Temps écoulé médian de huit passages par variante, en millisecondes. La référence est le cœur publié `09dd418`, recompilé avec les mêmes sondes. La branche expérimentale propose trois modes via `CENTURION_FINCH_MODE`. Le serveur de cette branche utilise `dual` par défaut.
+Temps écoulé médian de huit passages par variante, en millisecondes. Ces mesures comparent le prototype `0510044` au cœur `09dd418`, avec les mêmes sondes et l’horloge Finch historique (`legacy`). Les mesures à 3 600 tr/min sont consignées séparément. [Finch à 5 MHz en temps réel](finch-realtime.md)
 
 | Charge | Publié | Branche, série | Fenêtres sur un cœur (`inline`) | Deux cœurs (`dual`) | Écart dual / publié |
 | --- | ---: | ---: | ---: | ---: | ---: |

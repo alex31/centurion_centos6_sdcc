@@ -94,7 +94,7 @@ std::unique_ptr<Machine> make_machine(const Firmware& firmware, const char* mode
 bool nominal_spindle()
 {
     const char* clock = std::getenv("CENTURION_FINCH_CLOCK");
-    return clock && std::string_view(clock) == "3600";
+    return !clock || std::string_view(clock) == "3600";
 }
 
 void check_index(const Firmware& firmware)

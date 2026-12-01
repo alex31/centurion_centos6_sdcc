@@ -54,12 +54,12 @@ tests-emulator-cpp: emulator-cpp
 		"$(OUT)/emulator-cpp/cpp-peripherals-probe" "$$firmware" "$$spec" "$$work/cmd.bin" && \
 		"$(ROOT)/run/cpu6-bare-sdcc" --gc-sections "$(TESTS)/finch.c" -o "$$work/finch.bin" && \
 		CENTURION_FINCH_CLOCK=legacy timeout 120 "$(OUT)/emulator-cpp/cpp-finch-sync" "$$firmware" "$$spec" "$$work/finch.bin" && \
-		CENTURION_FINCH_CLOCK=3600 timeout 120 "$(OUT)/emulator-cpp/cpp-finch-sync" "$$firmware" "$$spec" "$$work/finch.bin" && \
+		env -u CENTURION_FINCH_CLOCK timeout 120 "$(OUT)/emulator-cpp/cpp-finch-sync" "$$firmware" "$$spec" "$$work/finch.bin" && \
 		"$(ROOT)/run/cpu6-bare-sdcc" --gc-sections -DFINCH_CHECK_FULL_TRACK "$(TESTS)/finch.c" -o "$$work/full-track.bin" && \
 		CENTURION_FINCH_CLOCK=3600 "$(OUT)/emulator-cpp/cpp-finch-probe" "$$firmware" "$$spec" "$$work/full-track.bin" && \
 		CENTURION_FINCH_CLOCK=3600 "$(OUT)/emulator-cpp/cpp-finch-probe" "$$firmware" "$$spec" "$$work/full-track.bin" "$$work/full-track.ffi" --mount-after=8 && \
 		CENTURION_FINCH_CLOCK=3600 "$(OUT)/emulator-cpp/cpp-finch-probe" "$$firmware" "$$spec" "$$work/full-track.bin" "$$work/full-track.ffi" --late-mount && \
-		CENTURION_FINCH_CLOCK=legacy $(PYTHON) "$(TESTS)/compare-finch.py" "$(OUT)/emulator-cpp/cpp-finch-probe" "$$firmware" "$$spec" "$$work/finch.bin"
+		$(PYTHON) "$(TESTS)/compare-finch.py" "$(OUT)/emulator-cpp/cpp-finch-probe" "$$firmware" "$$spec" "$$work/finch.bin"
 	$(PYTHON) "$(TESTS)/cpp-telnet.py" --image "$(APP_IMAGE)" --kermit --format-data
 	node "$(TESTS)/web-console.js" --native "$(APP_IMAGE)"
 	node "$(TESTS)/apps-image.js" "$(APP_IMAGE)" 44 --compare

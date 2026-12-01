@@ -35,7 +35,9 @@ def pin_worker(process, cpu):
 
 
 def invoke(args, mode, command, batched=False):
-    env = dict(os.environ, CENTURION_FINCH_MODE=mode, CENTURION_FINCH_STATS='1', CENTURION_BENCH_TIMING='1')
+    # Match the spindle clock of the pre-worker baseline for identical guest workloads.
+    env = dict(os.environ, CENTURION_FINCH_MODE=mode, CENTURION_FINCH_CLOCK='legacy',
+               CENTURION_FINCH_STATS='1', CENTURION_BENCH_TIMING='1')
     if batched:
         env['CENTURION_BENCH_FINCH_SLICES'] = '1'
     else:
