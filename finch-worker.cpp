@@ -45,7 +45,7 @@ Finch::Finch(Backplane& bus, Cpu6& cpu, const Firmware& firmware)
     : cpu_(cpu), bus_(bus)
 {
     const auto* clock = std::getenv("CENTURION_FINCH_CLOCK");
-    const std::string_view selected_clock = clock ? clock : "legacy";
+    const std::string_view selected_clock = clock ? clock : "3600";
     if (selected_clock != "legacy" && selected_clock != "3600")
         throw std::invalid_argument("CENTURION_FINCH_CLOCK must be 3600 or legacy");
     nominal_spindle_ = selected_clock == "3600";
