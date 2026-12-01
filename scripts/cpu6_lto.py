@@ -21,7 +21,7 @@ SAFE = set('lda ldb ldx ldw sta stb stx stw ldab ldbb stab stbb xfr xfrb xab xax
            'cla clr clrb iva ivr ivrb ina inx dca dcx inr inrb dcr dcrb '
            'aab sab nab add sub and ori ore addb subb andb orib oreb '
            'slr srr rlr rrr slrb srrb rlrb rrrb sla sra sl rl sf rf nop '
-           'mul div push pop jmp bra jsr .byte'.split()) | CONDITIONAL
+           'mul div push pop jmp bra jsr cpy .byte'.split()) | CONDITIONAL
 
 
 def instruction(line):
@@ -134,7 +134,7 @@ def size_bound(line):
     if op in ('push', 'pop', 'xfr', 'xfrb'):
         return 2
     if op in ('aab', 'sab', 'nab', 'xab', 'xax', 'xay', 'xaz', 'cla', 'iva',
-              'ina', 'inx', 'dca', 'dcx', 'sla', 'sra', 'sl', 'rl', 'sf', 'rf', 'nop', 'rsr'):
+              'ina', 'inx', 'dca', 'dcx', 'sla', 'sra', 'sl', 'rl', 'sf', 'rf', 'nop', 'cpy', 'rsr'):
         return 1
     if op == '.byte':
         return len(args.split(','))
