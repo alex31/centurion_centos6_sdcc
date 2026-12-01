@@ -55,7 +55,7 @@ async function launchNative() {
         process.env.CENTURION_FIRMWARE || path.join(root, 'build/inputs/firmware.json'),
         path.join(sources, 'src/firmware-spec.json'), path.join(sources, 'web'),
     ], {
-        env: {...process.env, CENTURION_BIND: '127.0.0.1', CENTURION_WEB_PORT: String(port),
+        env: {...process.env, CENTURION_FINCH_MODE: 'auto', CENTURION_BIND: '127.0.0.1', CENTURION_WEB_PORT: String(port),
             CENTURION_TELNET_BASE: process.env.CENTURION_TEST_TELNET_BASE || '33323'},
         stdio: ['ignore', 'inherit', 'inherit'],
     });
@@ -449,10 +449,12 @@ async function main() {
 
     const hasMeasuredSpeed = () => Number.isFinite(state.speedFactor) && state.speedFactor > 0;
     await waitFor(hasMeasuredSpeed, 'a maximum-speed WebSocket sample');
+    if (native) assert.equal(state.finchWorker, true);
     assert.equal((await control('speed&mode=realtime')).status, 200);
     await waitFor(() => state.speed === 'realtime' && state.speedFactor === null,
         'the realtime transition to clear the maximum-speed measurement');
     if (native) {
+        assert.equal(state.finchWorker, false);
         const start = stateTime, initialCycles = state.microsteps;
         await waitFor(() => stateTime - start >= 1400, 'a running 5 MHz sample');
         const mhz = (state.microsteps - initialCycles) / ((stateTime - start) * 1000);
@@ -463,6 +465,7 @@ async function main() {
     await waitFor(() => state.speed === 'maximum' && state.speedFactor === null,
         'the maximum-speed transition to start an empty sample');
     await waitFor(hasMeasuredSpeed, 'a new maximum-speed sample');
+    if (native) assert.equal(state.finchWorker, true);
     assert.equal((await control('step')).status, 409);
     assert.equal((await control('pause')).status, 200);
     await waitFor(() => !state.running && state.speedFactor === null, 'CPU pause to clear the speed factor');
@@ -475,6 +478,7 @@ async function main() {
     assert.equal((await control('speed&mode=invalid')).status, 400);
     assert.equal((await control('speed&mode=realtime')).status, 200);
     await waitFor(() => state.speed === 'realtime', 'the real-time speed while paused');
+    if (native) assert.equal(state.finchWorker, false);
     assert.equal(state.running, false);
     assert.equal(state.pc, pausedPC);
     assert.equal((await control('step')).status, 200);

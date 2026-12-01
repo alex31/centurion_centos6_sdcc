@@ -38,12 +38,18 @@ def invoke(args, mode, command, batched=False):
     # Match the spindle clock of the pre-worker baseline for identical guest workloads.
     env = dict(os.environ, CENTURION_FINCH_MODE=mode, CENTURION_FINCH_CLOCK='legacy',
                CENTURION_FINCH_STATS='1', CENTURION_BENCH_TIMING='1')
+    if args.adaptive:
+        # Compare the defaults of the installed revisions under normal OS scheduling.
+        env.pop('CENTURION_FINCH_MODE')
+        env.pop('CENTURION_FINCH_CLOCK')
+    else:
+        command = ['taskset', '-c', str(args.cpu), *command]
     if batched:
         env['CENTURION_BENCH_FINCH_SLICES'] = '1'
     else:
         env.pop('CENTURION_BENCH_FINCH_SLICES', None)
     start, before = time.perf_counter(), child_seconds()
-    with subprocess.Popen(['taskset', '-c', str(args.cpu), *command], env=env, text=True,
+    with subprocess.Popen(command, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
         try:
             if mode == 'dual':
@@ -79,14 +85,16 @@ def main():
     parser.add_argument('--finch-program', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--rounds', type=int, default=8)
+    parser.add_argument('--adaptive', action='store_true',
+                        help='compare the two default engines at 3600 RPM without CPU pinning')
     parser.add_argument('--cpu', type=int, default=2)
     parser.add_argument('--worker-cpu', type=int, default=4)
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error('choose at least one repetition')
-    if not {args.cpu, args.worker_cpu} <= os.sched_getaffinity(0):
+    if not args.adaptive and not {args.cpu, args.worker_cpu} <= os.sched_getaffinity(0):
         parser.error('both logical CPUs must be accessible')
-    if physical_core(args.cpu) == physical_core(args.worker_cpu):
+    if not args.adaptive and physical_core(args.cpu) == physical_core(args.worker_cpu):
         parser.error('choose two different physical cores')
 
     root = Path(__file__).resolve().parents[1]
@@ -95,13 +103,17 @@ def main():
     primes = [n for n in range(2, 10001) if all(n % i for i in range(2, math.isqrt(n) + 1))]
     modes = ('published', 'serial', 'inline', 'dual')
     orders = ((0, 1, 3, 2), (1, 2, 0, 3), (2, 3, 1, 0), (3, 0, 2, 1))
+    if args.adaptive:
+        modes = ('published', 'auto')
+        orders = ((0, 1), (1, 0))
 
     with args.out.open('w', newline='') as stream:
         writer = csv.writer(stream, lineterminator='\n')
         writer.writerow(('round', 'mode', 'load', 'microsteps', 'seconds', 'invocation_wall', 'invocation_cpu',
                          'total_clocks', 'windows', 'committed_clocks', 'replayed_clocks'))
         for i in range(args.rounds):
-            order = orders[i % 4] if i % 8 < 4 else orders[7 - i % 8][::-1]
+            row = i % (2 * len(orders))
+            order = orders[row] if row < len(orders) else orders[-1 - row % len(orders)][::-1]
             for index in order:
                 mode = modes[index]
                 directory = args.baseline if mode == 'published' else root / 'build/out/emulator-cpp'
@@ -112,7 +124,7 @@ def main():
                     output, metrics = invoke(args, mode, [directory / 'cpp-finch-probe', *firmware,
                                                           args.finch_program], batched)
                     clocks = int(re.search(r'unchanged neighboring data. Microsteps (\d+)', output)[1])
-                    assert clocks == 5_237_569
+                    assert clocks == (4_831_666 if args.adaptive else 5_237_569)
                     seconds = float(re.search(r'FINCH_SECONDS ([.\d]+)', output)[1])
                     label = 'Finch I/O (slices)' if batched else 'Finch I/O (step)'
                     writer.writerow((i + 1, mode, label, clocks, seconds, *metrics))

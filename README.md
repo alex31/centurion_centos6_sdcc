@@ -119,7 +119,7 @@ make -j4 emulator-cpp
 run/centurion-system
 ```
 
-The native emulator runs the CPU6 and Finch controller on separate host threads by default. Each Finch revolution takes 16.67 ms of simulated time (3,600 RPM). Select **Real time (5 MHz)** in the web console to pace the CPU to wall time. [Finch timing and compatibility settings](emulator/README.md#finch-spindle-timing)
+Switch speeds at any time using the web console. **Real time (5 MHz)** runs the CPU6 and Finch on one host thread and paces the machine to wall time. **Maximum speed** enables a second thread for independent Finch work. The speed change preserves the current session, including pending disk transfers. Both modes use a 16.67 ms Finch revolution (3,600 RPM). [Finch execution and timing](emulator/README.md#finch-execution) · [Speed and CPU measurements](doc/finch-adaptive.md)
 
 For the JavaScript server, run `make emulator` followed by
 `run/centurion-system-js`. Both launchers accept an explicit disk image path.
@@ -187,7 +187,7 @@ initializer for the same ROMs. The dispatcher limits each call chain
 to 256 microcycles when the compiler cannot guarantee tail calls.
 [Native emulator guide](emulator/README.md)
 
-With the firmware pack, firmware specification and generated application image present, `make emulator-cpp` trains GCC on the CENTOS boot and two runs of `SDCC.XSIEVE`. It builds the profile-guided server at the path used by `run/centurion-system`. Before the application image exists, the native emulator can bootstrap the image with a single-pass build. Set `PGO=0` for a single-pass build, or `PGO=1` to require training. `PGO_IMAGE` selects another CENTOS image containing `SDCC.XSIEVE` and defaults to `APP_IMAGE`.
+With the firmware pack, firmware specification and generated application image present, `make emulator-cpp` trains GCC on the CENTOS boot and two runs of `SDCC.XSIEVE`. When the local CPU6 SDK is available it also trains on Finch track formatting and sector transfers using a scratch disk. It builds the profile-guided server at the path used by `run/centurion-system`. Before the application image exists, the native emulator can bootstrap the image with a single-pass build. Set `PGO=0` for a single-pass build, or `PGO=1` to require training. `PGO_IMAGE` selects another CENTOS image containing `SDCC.XSIEVE` and defaults to `APP_IMAGE`.
 
 The build prefers `g++-15` when installed and otherwise uses `g++`. Set `CXX=g++-13` explicitly to select GCC 13 on a system with both compilers.
 

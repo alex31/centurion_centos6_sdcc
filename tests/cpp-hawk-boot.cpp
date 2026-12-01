@@ -51,6 +51,24 @@ void run_job(centurion::Machine& machine, const std::string& output, std::string
               << "@@END " << machine.cpu.microsteps() - initial_cycles << ' ' << elapsed.count() << '\n';
 }
 
+template <class Machine>
+void train(Machine& machine, const std::string& output)
+{
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        // The same harness also builds against the historical benchmark core.
+        if constexpr (requires { machine.finch.set_maximum_speed(true); })
+            machine.finch.set_maximum_speed(pass != 0);
+        const auto start = output.size();
+        send(machine, ".RUN SDCC.XSIEVE\r");
+        wait_for(machine, output, "C_SIEVE;", start, 12000);
+        if (output.find("Count:1229", start) == std::string::npos)
+            throw std::runtime_error("PGO training sieve returned the wrong prime count");
+        if (pass == 0)
+            machine.run_slice(5'000'000);
+    }
+    std::cout << "PGO training completed on CENTOS XSIEVE\n";
+}
+
 }
 
 int main(int argc, char** argv)
@@ -86,16 +104,7 @@ try {
     wait_for(machine, output, "CRT0 READY");
 
     if (training) {
-        for (unsigned pass = 0; pass < 2; ++pass) {
-            const auto start = output.size();
-            send(machine, ".RUN SDCC.XSIEVE\r");
-            wait_for(machine, output, "C_SIEVE;", start, 12000);
-            if (output.find("Count:1229", start) == std::string::npos)
-                throw std::runtime_error("PGO training sieve returned the wrong prime count");
-            if (pass == 0)
-                machine.run_slice(5'000'000);
-        }
-        std::cout << "PGO training completed on CENTOS XSIEVE\n";
+        train(machine, output);
         return 0;
     }
     if (applications) {

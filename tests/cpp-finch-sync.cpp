@@ -50,8 +50,10 @@ public:
         if (stress) {
             // Call back on the edge, including the two sides of a forecast boundary.
             const auto t = cpu.microsteps();
-            if (t == 4095 || t == 4096 || t == 4097 || t == 82'023)
+            if (t == 4095 || t == 4096 || t == 4097 || t == 82'023) {
                 replies.push_back(machine.finch.read(1));
+                replies.push_back(machine.finch.read(0));
+            }
             if (t == 13'333) {
                 machine.finch.write(0, 0x55);
                 auto status = machine.finch.read(1);
@@ -97,12 +99,43 @@ bool nominal_spindle()
     return !clock || std::string_view(clock) == "3600";
 }
 
+void check_bulk_rotation()
+{
+    constexpr unsigned turn = FinchImage::track_size * 8;
+    constexpr std::array<unsigned, 8> reloads {0, 1, 347, 2047, 4000, 4093, 4094, 4095};
+    constexpr std::array<unsigned, 17> positions {0, 1, 3, 4, 7, 8, 9, 10, 11, 12, 16, 2001,
+                                                  turn - 9, turn - 5, turn - 4, turn - 2, turn - 1};
+    constexpr std::array<unsigned, 14> lengths {0, 1, 3, 4, 7, 8, 12, 16, 47, 48, 8191, turn - 1,
+                                                turn + 4, 3 * turn + 7};
+    std::uint32_t seed = 41;
+    for (bool nominal : {false, true}) {
+        for (auto position : positions) {
+            for (auto reload : reloads) {
+                for (auto length : lengths) {
+                    seed = 1664525u * seed + 1013904223u;
+                    FinchState direct;
+                    direct.rotation_ = position;
+                    direct.index_ = position < (nominal ? 8u : 10u) && (seed & 1);
+                    direct.sector_reload_ = reload;
+                    direct.sector_byte_ = (seed & 2) ? 4095 - (seed % 4) : (seed >> 16) % 4096;
+                    direct.sector_start_ = seed % 3;
+                    auto bulk = direct;
+                    bulk.skip_rotation(length, nominal);
+                    for (unsigned i = 0; i < length; ++i)
+                        direct.advance_rotation(nominal);
+                    require(bulk == direct, "bulk spindle or sector timing differs", position + length);
+                }
+            }
+        }
+    }
+}
+
 void check_index(const Firmware& firmware)
 {
     // Observe every rising edge on the serial board. On the dual board run long
     // windows and verify the pin immediately before and at each observed edge.
     auto serial = make_machine(firmware, "serial");
-    auto dual = make_machine(firmware, "dual");
+    auto dual = make_machine(firmware, "auto");
     for (auto* machine : { serial.get(), dual.get() }) {
         machine->finch.mount(FinchImage("rotation", std::vector<std::uint8_t>(FinchImage::platter_size)));
         machine->reset();
@@ -126,6 +159,8 @@ void check_index(const Firmware& firmware)
             require(dual->finch.state_at_cpu_edge().index_, "late dual-core index", clock);
             ++turns;
             last = clock;
+            dual->finch.set_maximum_speed(turns % 2 == 0);
+            require(dual->finch.has_worker() == (turns % 2 == 0), "worker mode at index", clock);
         }
         previous = index;
     }
@@ -139,7 +174,11 @@ void check_worker_handoffs(const Firmware& firmware)
     constexpr std::array<unsigned, 8> runs {1, 64, 65, 4095, 4096, 4097, 8192, 100};
     for (unsigned lifetime = 0; lifetime < 8; ++lifetime) {
         auto reference = make_machine(firmware, "serial");
-        auto candidate = make_machine(firmware, "dual");
+        const bool threaded = lifetime % 2 == 0;
+        auto candidate = make_machine(firmware, threaded ? "dual" : "inline");
+        reference->finch.set_maximum_speed(true);
+        candidate->finch.set_maximum_speed(false);
+        require(!reference->finch.has_worker() && candidate->finch.has_worker() == threaded, "forced execution mode", 0);
         reference->reset();
         candidate->reset();
         std::uint32_t seed = 193 + lifetime;
@@ -180,10 +219,71 @@ void compare(Monitor& a, Monitor& b)
     b.edges.clear();
 }
 
-void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
+// Exercise the normal batched bus with no per-edge Monitor attached.
+enum class DmaEvent { StartHawk, ReplaceFinch };
+
+void check_dma_event(const Firmware& firmware, std::span<const std::uint8_t> program, DmaEvent event)
+{
+    struct Observations {
+        std::vector<Finch::DmaByte> bytes;
+        bool event_during_dma {};
+    } a, b;
+    auto serial = make_machine(firmware, "serial");
+    auto automatic = make_machine(firmware, "auto");
+    const auto prepare = [&](Machine& machine, Observations& log) {
+        machine.hawk.mount(0, HawkImage("scratch", std::vector<std::uint8_t>(400 * 12992, 0x55)));
+        machine.finch.mount(FinchImage("scratch", std::vector<std::uint8_t>(2 * FinchImage::platter_size)));
+        machine.reset();
+        while (!machine.cpu.at_instruction_boundary() && machine.cpu.microsteps() < 10'000)
+            machine.step();
+        machine.bus.load_ram(0x2000, program);
+        machine.cpu.set_pc(0x2000);
+        machine.finch.observe_dma([&machine, &log, event](Finch::DmaByte byte) {
+            log.bytes.push_back(byte);
+            if (log.bytes.size() == 128) {
+                log.event_during_dma = machine.finch.dma_requested;
+                if (event == DmaEvent::StartHawk) {
+                    machine.hawk.write(3, 1);
+                    machine.hawk.write(8, 1);
+                    log.event_during_dma &= machine.hawk.dma_requested;
+                } else {
+                    machine.finch.eject();
+                    machine.finch.mount(FinchImage("protected",
+                        std::vector<std::uint8_t>(FinchImage::platter_size, 0x77), true));
+                    machine.finch.write(1, 0);
+                }
+            }
+        });
+    };
+    prepare(*serial, a);
+    prepare(*automatic, b);
+    for (unsigned slice = 0; slice < 80; ++slice) {
+        automatic->finch.set_maximum_speed(slice % 2 == 0);
+        serial->run_slice(100'000);
+        automatic->run_slice(100'000);
+        const auto t = serial->cpu.microsteps();
+        require(t == automatic->cpu.microsteps() && serial->cpu.micro_state() == automatic->cpu.micro_state()
+                && serial->cpu.register_ram() == automatic->cpu.register_ram()
+                && serial->cpu.page_ram() == automatic->cpu.page_ram()
+                && serial->cpu.dma_finished() == automatic->cpu.dma_finished()
+                && serial->hawk.dma_requested == automatic->hawk.dma_requested
+                && std::ranges::equal(serial->bus.ram(), automatic->bus.ram())
+                && serial->finch.state_at_cpu_edge() == automatic->finch.state_at_cpu_edge() && a.bytes == b.bytes,
+            "concurrent Hawk/Finch or batched bus state differs", t);
+    }
+    require(a.event_during_dma && b.event_during_dma && !serial->hawk.dma_requested
+            && serial->hawk.image(0)->data == automatic->hawk.image(0)->data
+            && serial->finch.image()->data == automatic->finch.image()->data,
+        "concurrent requests or disk images differ", serial->cpu.microsteps());
+    if (event == DmaEvent::ReplaceFinch)
+        require(std::ranges::all_of(automatic->finch.image()->data, [](auto b) { return b == 0x77; }),
+            "write-protected replacement image changed", automatic->cpu.microsteps());
+}
+
+void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress, bool adaptive = false)
 {
     auto reference = make_machine(fw, "serial");
-    auto candidate = make_machine(fw, "dual");
+    auto candidate = make_machine(fw, adaptive ? "auto" : "dual");
     for (auto* machine : { reference.get(), candidate.get() }) {
         machine->finch.mount(FinchImage("scratch", std::vector<std::uint8_t>(2 * FinchImage::platter_size)));
         machine->reset();
@@ -201,10 +301,15 @@ void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
     }
     const auto target = stress ? 470'000u : 20'000'000u;
     std::uint32_t seed = 2026;
+    bool maximum = true;
+    unsigned switches_during_dma = 0;
     while (reference->cpu.microsteps() < target) {
         seed = 1664525u * seed + 1013904223u;
         auto chunk = std::min<std::uint64_t>(target - reference->cpu.microsteps(), 1 + seed % 13763);
-        if (stress && chunk > 5000) {
+        const bool disk_slice = adaptive && !stress && reference->cpu.microsteps() < 4'500'000;
+        if (disk_slice || (stress && chunk > 5000)) {
+            if (disk_slice)
+                chunk = 100'000;
             reference->run_slice(chunk);
             candidate->run_slice(chunk);
         } else {
@@ -215,8 +320,19 @@ void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
                     break;
             }
             const auto elapsed = reference->cpu.microsteps() - before;
-            for (std::uint64_t i = 0; i < elapsed; ++i)
+            for (std::uint64_t i = 0; i < elapsed; ++i) {
+                if (adaptive && candidate->finch.dma_requested && switches_during_dma < 8) {
+                    maximum = !maximum;
+                    candidate->finch.set_maximum_speed(maximum);
+                    ++switches_during_dma;
+                }
                 candidate->step();
+            }
+        }
+        if (adaptive) {
+            maximum = !maximum;
+            candidate->finch.set_maximum_speed(maximum);
+            require(candidate->finch.has_worker() == maximum, "worker speed transition", candidate->cpu.microsteps());
         }
         compare(a, b);
         if (!stress && reference->cpu.at_instruction_boundary() && reference->cpu.pc() == 0x201a)
@@ -229,6 +345,8 @@ void run(const Firmware& fw, std::span<const std::uint8_t> program, bool stress)
     if (!stress) {
         require(reference->cpu.pc() == 0x201a && reference->cpu.reg(1) == 0 && !a.bytes.empty(),
             "disk guest completion", finished);
+        if (adaptive)
+            require(switches_during_dma != 0, "missing switch during active DMA", finished);
     }
     std::cout << "PASS " << (stress ? "MMIO, reset and disk exchange" : "Finch sector program") << ", "
               << finished << " compared CPU edges, " << a.bytes.size() << " dated DMA bytes\n";
@@ -244,10 +362,15 @@ try {
     if (!input)
         throw std::runtime_error("cannot open Finch program");
     const std::vector<std::uint8_t> code { std::istreambuf_iterator<char>(input), {} };
+    check_bulk_rotation();
     if (nominal_spindle())
         check_index(firmware);
     run(firmware, code, false);
     run(firmware, code, true);
+    run(firmware, code, false, true);
+    run(firmware, code, true, true);
+    check_dma_event(firmware, code, DmaEvent::StartHawk);
+    check_dma_event(firmware, code, DmaEvent::ReplaceFinch);
     check_worker_handoffs(firmware);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
