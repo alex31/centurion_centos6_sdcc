@@ -134,6 +134,31 @@ void check_index(const Firmware& firmware)
               << " periods of 83333 and " << long_periods << " of 83334\n";
 }
 
+void check_worker_handoffs(const Firmware& firmware)
+{
+    constexpr std::array<unsigned, 8> runs {1, 64, 65, 4095, 4096, 4097, 8192, 100};
+    for (unsigned lifetime = 0; lifetime < 8; ++lifetime) {
+        auto reference = make_machine(firmware, "serial");
+        auto candidate = make_machine(firmware, "dual");
+        reference->reset();
+        candidate->reset();
+        std::uint32_t seed = 193 + lifetime;
+        for (unsigned i = 0; i < 2048; ++i) {
+            seed = 1664525u * seed + 1013904223u;
+            const auto count = runs[(seed >> 16) % runs.size()];
+            reference->cpu.run(count);
+            candidate->cpu.run(count);
+            if ((seed >> 28) < 6) {
+                require(reference->finch.state_at_cpu_edge() == candidate->finch.state_at_cpu_edge(),
+                    "worker handoff lost a result", candidate->cpu.microsteps());
+            }
+        }
+        // Also destroy a controller with a window in flight.
+        candidate->cpu.run(4097);
+    }
+    std::cout << "PASS repeated Finch work submission, collection, cancellation and shutdown\n";
+}
+
 void compare(Monitor& a, Monitor& b)
 {
     auto& x = a.machine;
@@ -223,6 +248,7 @@ try {
         check_index(firmware);
     run(firmware, code, false);
     run(firmware, code, true);
+    check_worker_handoffs(firmware);
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
     return 1;
