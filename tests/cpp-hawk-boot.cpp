@@ -51,13 +51,32 @@ void run_job(centurion::Machine& machine, const std::string& output, std::string
               << "@@END " << machine.cpu.microsteps() - initial_cycles << ' ' << elapsed.count() << '\n';
 }
 
+template <class Machine>
+void train(Machine& machine, const std::string& output)
+{
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        // The same harness also builds against the historical benchmark core.
+        if constexpr (requires { machine.finch.set_maximum_speed(true); })
+            machine.finch.set_maximum_speed(pass != 0);
+        const auto start = output.size();
+        send(machine, ".RUN SDCC.XSIEVE\r");
+        wait_for(machine, output, "C_SIEVE;", start, 12000);
+        if (output.find("Count:1229", start) == std::string::npos)
+            throw std::runtime_error("PGO training sieve returned the wrong prime count");
+        if (pass == 0)
+            machine.run_slice(5'000'000);
+    }
+    std::cout << "PGO training completed on CENTOS XSIEVE\n";
+}
+
 }
 
 int main(int argc, char** argv)
 try {
-    const bool applications = argc == 5 && std::string_view(argv[4]) == "--apps";
+    const bool training = argc == 5 && std::string_view(argv[4]) == "--train";
+    const bool applications = training || (argc == 5 && std::string_view(argv[4]) == "--apps");
     if (argc != 4 && !applications)
-        throw std::invalid_argument("Usage: cpp-hawk-boot FIRMWARE SPEC IMAGE [--apps]");
+        throw std::invalid_argument("Usage: cpp-hawk-boot FIRMWARE SPEC IMAGE [--apps|--train]");
     const auto firmware = centurion::Firmware::load(argv[1], argv[2]);
     std::ifstream disk(argv[3], std::ios::binary);
     if (!disk)
@@ -84,6 +103,10 @@ try {
     send(machine, "120000\r");
     wait_for(machine, output, "CRT0 READY");
 
+    if (training) {
+        train(machine, output);
+        return 0;
+    }
     if (applications) {
         run_job(machine, output, ".RUN SDCC.XSIEVE", "C_SIEVE;");
         run_job(machine, output, "RUNTESTS", "FOR SYSRDR");

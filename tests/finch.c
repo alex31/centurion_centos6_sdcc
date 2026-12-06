@@ -55,5 +55,12 @@ int main(void)
         return 0x800 | (uint8_t)status;
     if (!matches(track + 18 * FINCH_SECTOR_SIZE))
         return 0x900;
+#ifdef FINCH_CHECK_FULL_TRACK
+    for (i = 0; i < FINCH_SECTORS_PER_TRACK; ++i) {
+        status = finch_read_sector(1, 1, 1, i, sector);
+        if (status) return 0xa00 | i;
+        if (!matches(track + (i == 17 ? 0 : i) * FINCH_SECTOR_SIZE)) return 0xb00 | i;
+    }
+#endif
     return FINCH_OK;
 }

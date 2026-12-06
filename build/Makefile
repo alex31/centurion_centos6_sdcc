@@ -3,6 +3,7 @@ ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 OUT := $(ROOT)/build/out
 INPUTS := $(ROOT)/build/inputs
 SEED ?= $(INPUTS)/CENTOS_13.IMG
+PGO_IMAGE ?= $(APP_IMAGE)
 JOBS ?= 4
 PYTHON ?= python3
 FIRMWARE_JSON ?= $(if $(CENTURION_FIRMWARE),$(abspath $(CENTURION_FIRMWARE)),$(INPUTS)/firmware.json)
@@ -26,10 +27,10 @@ emulator-cpp-sources:
 	test -f "$(ROOT)/emulator/Makefile" || git -C "$(ROOT)" submodule update --init -- emulator
 
 emulator-cpp: emulator-cpp-sources
-	$(MAKE) -C "$(ROOT)/emulator" OUT="$(OUT)/emulator-cpp" FIRMWARE_JSON="$(FIRMWARE_JSON)" all probes
+	$(MAKE) -C "$(ROOT)/emulator" OUT="$(OUT)/emulator-cpp" FIRMWARE_JSON="$(FIRMWARE_JSON)" PGO_IMAGE="$(PGO_IMAGE)" all probes
 
 emulator-cpp-headless: emulator-cpp-sources
-	$(MAKE) -C "$(ROOT)/emulator" OUT="$(OUT)/emulator-cpp" FIRMWARE_JSON="$(FIRMWARE_JSON)" headless
+	$(MAKE) -C "$(ROOT)/emulator" OUT="$(OUT)/emulator-cpp" FIRMWARE_JSON="$(FIRMWARE_JSON)" PGO_IMAGE="$(PGO_IMAGE)" headless
 
 basic: toolchain
 	git -C "$(ROOT)" submodule update --init -- swext/stefan-basic

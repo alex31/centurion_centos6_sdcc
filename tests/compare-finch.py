@@ -1,13 +1,14 @@
 """Compare the Finch sector test on both machines, including its completion time."""
 
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
 
-def run(command):
-    result = subprocess.run(command, text=True, stdout=subprocess.PIPE)
+def run(command, env=None):
+    result = subprocess.run(command, text=True, stdout=subprocess.PIPE, env=env)
     print(result.stdout, end='', flush=True)
     result.check_returncode()
     last = result.stdout.splitlines()[-1]
@@ -21,7 +22,8 @@ def compare(native_probe, firmware, spec, program):
     with tempfile.TemporaryDirectory(prefix='finch-compare-') as directory:
         native_image, reference_image = (Path(directory) / name for name in ('native.ffi', 'reference.ffi'))
         for options in ([], ['--late-mount']):
-            native_cycles = run([native_probe, firmware, spec, program, native_image, *options])
+            native_cycles = run([native_probe, firmware, spec, program, native_image, *options],
+                                env={**os.environ, 'CENTURION_FINCH_CLOCK': 'legacy'})
             reference_cycles = run(['node', reference, program, reference_image, *options])
             subprocess.run(['cmp', native_image, reference_image], check=True)
             if native_cycles != reference_cycles:

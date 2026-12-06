@@ -32,6 +32,16 @@ def main():
                     *upstream_flags],
             extra_inputs=[tests / 'sdcc-stale-use.h', framework / 'testfwk.h'])
 
+    aggregates = tests / 'aggregate-arguments'
+    output = work / 'arguments'
+    output.mkdir()
+    odd = ['-DPACKET_SIZE=3', '-DEXPECTED=0x29ed']
+    large = ['-DPACKET_SIZE=12', '-DEXPECTED=0xa1b4']
+    execute(output, [aggregates / name for name in ('main.c', 'caller.c', 'callee.c')],
+            [('odd', odd), ('odd-lto', [*odd, '--lto']),
+             ('large', large), ('large-lto', [*large, '--lto'])],
+            common=['-O1', '--gc-sections'], extra_inputs=[aggregates / 'packet.h'])
+
 
 if __name__ == '__main__':
     main()

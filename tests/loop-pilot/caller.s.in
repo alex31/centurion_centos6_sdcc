@@ -1,0 +1,21 @@
+    .setcpu 6
+    .code
+    .export _main
+    .export pilot_call
+    .export pilot_done
+; CPU6 function _main begin
+_main:
+    ldb (0x4004)
+    stb (-s)
+    ldb (0x4002)
+    stb (-s)
+    ldb (0x4000)
+    stb (-s)
+    ldx 0x85e2
+    ldw y,0x793d
+    ldw z,0x4ab6
+pilot_call:
+    jsr _KERNEL
+pilot_done:
+    hlt
+; CPU6 function _main end
