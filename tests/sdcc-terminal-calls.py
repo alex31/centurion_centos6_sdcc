@@ -21,7 +21,7 @@ for name,flags in [('speed',['-O1','-DEXPECT_TAIL']),('disabled',['-O1','--sdcc-
     def body(name):return re.search(r'^_'+name+r':\n(.*?)(?=^_\w+:|\Z)',asm,re.M|re.S).group(1)
     for caller,callee in [('chain_a','chain_b'),('chain_b','chain_a'),('forward','receive'),('fewer','one')]:
         assert ('jmp _'+callee in body(caller))==enabled,(name,caller)
-    for fn in ['accumulate','wide_state']:
+    for fn in ['accumulate','wide_state','fibo64']:
         assert ('jsr _'+fn in body(fn))!=enabled,(name,fn)
     for caller,callee in [('more','two'),('escape','read_local'),('changed_return','receive')]:
         assert 'jsr _'+callee in body(caller),(name,caller)

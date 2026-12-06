@@ -51,7 +51,22 @@ async function main() {
         await session.send('\x03');
         await session.waitFor('CRT0 READY', afterPrompt);
         await session.command('.STA', 'STATUS DISPLAY');
+        const formatting = await session.command('.RUN XPRINTF48', 'PASS printf48');
+        assert.match(formatting, /\n48 LIMITS 7 281474976710655 -140737488355328 4294967295 END *\r?\n/);
+        assert.match(formatting, /\n48 VALUES 0 0 -1 140737488355327 % *\r?\n/);
+        assert.match(formatting, /\n48 LITERAL %w48x %w4 %w48 *\r?\n/);
+        await session.command('.STA', 'STATUS DISPLAY');
+        for (const program of ['XPRINTF64', 'XPR4864']) {
+            const wide = await session.command('.RUN ' + program, 'PASS printf64');
+            assert.match(wide, /64 LIMITS 7 18446744073709551615 -9223372036854775808 4294967295 END/);
+            assert.match(wide, /64 VALUES 0 0 -1 9223372036854775807 %/);
+            assert.match(wide, /64 LITERAL %w64x %w6 %w64/);
+            if (program === 'XPR4864')
+                assert.match(wide, /64\+48 281474976710655 -9223372036854775807 -140737488355327 18446744073709551615/);
+            await session.command('.STA', 'STATUS DISPLAY');
+        }
         console.log('PASS: clock, stdlib parsing, long and checked console lines, discard and exit status');
+        console.log('PASS: signed and unsigned 48- and 64-bit printf, mixed argument widths and character counts');
     } finally {
         session.stop();
     }

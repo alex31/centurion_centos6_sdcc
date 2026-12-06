@@ -1,5 +1,11 @@
 #include <stdarg.h>
 #include <stdio.h>
+#ifdef CPU6_PRINTF_INT64
+#include <stdint.h>
+#endif
+#ifdef CPU6_NATIVE_INT48
+#include <int48.h>
+#endif
 
 /* Like the existing CPU6 arithmetic runtime, this formatter is not reentrant.
    Default printf returns flush output; listings may opt into batch mode. */
@@ -100,6 +106,34 @@ static int print_long(unsigned long value, unsigned int base)
     return count;
 }
 
+#ifdef CPU6_PRINTF_INT64
+static int print_uint64(uint64_t value)
+{
+    static const uint64_t decimal[] = {
+        10000000000000000000ULL, 1000000000000000000ULL, 100000000000000000ULL,
+        10000000000000000ULL, 1000000000000000ULL, 100000000000000ULL,
+        10000000000000ULL, 1000000000000ULL, 100000000000ULL,
+        10000000000ULL, 1000000000ULL, 100000000ULL, 10000000ULL, 1000000ULL,
+        100000ULL, 10000ULL, 1000ULL, 100ULL, 10ULL, 1ULL
+    };
+    const unsigned int places = sizeof(decimal) / sizeof(decimal[0]);
+    int count = 0;
+    for (unsigned int position = 0; position < places; position++) {
+        const uint64_t place = decimal[position];
+        unsigned int digit = 0;
+        while (value >= place) {
+            value -= place;
+            digit++;
+        }
+        if (digit || count || position + 1 == places) {
+            emit_character('0' + digit);
+            count++;
+        }
+    }
+    return count;
+}
+#endif
+
 int printf(const char *format, ...)
 {
     va_list arguments;
@@ -114,6 +148,45 @@ int printf(const char *format, ...)
             continue;
         }
         c = *format++;
+#ifdef CPU6_PRINTF_INT64
+        if ((c == 'l' && format[0] == 'l' && (format[1] == 'u' || format[1] == 'd')) ||
+            (c == 'w' && format[0] == '6' && format[1] == '4' &&
+             (format[2] == 'u' || format[2] == 'd'))) {
+            format += c == 'l' ? 1 : 2;
+            uint64_t magnitude;
+            if (*format++ == 'd') {
+                int64_t value = va_arg(arguments, int64_t);
+                magnitude = (uint64_t)value;
+                if (value < 0) {
+                    emit_character('-');
+                    count++;
+                    magnitude = ~magnitude + 1ULL;
+                }
+            } else {
+                magnitude = va_arg(arguments, uint64_t);
+            }
+            count += print_uint64(magnitude);
+            continue;
+        }
+#endif
+#ifdef CPU6_NATIVE_INT48
+        if (c == 'w' && format[0] == '4' && format[1] == '8' &&
+            (format[2] == 'u' || format[2] == 'd')) {
+            char decimal[INT48_DECIMAL_SIZE];
+            unsigned int length;
+            if (format[2] == 'u') {
+                uint48_t value = va_arg(arguments, uint48_t);
+                length = u48_format_dec(decimal, &value);
+            } else {
+                int48_t value = va_arg(arguments, int48_t);
+                length = i48_format_dec(decimal, &value);
+            }
+            for (unsigned int i = 0; i < length; i++) emit_character(decimal[i]);
+            count += length;
+            format += 3;
+            continue;
+        }
+#endif
         if (c == 'l') {
             wide = 1;
             c = *format++;

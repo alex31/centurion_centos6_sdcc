@@ -17,7 +17,7 @@ The target-specific source lives in `swext/sdcc/sdcc/src/cpu6`.
 | --- | --- |
 | SDCC backend | Big-endian CPU6 code generation, 16-bit `int` and pointers, 32-bit `long`, the stack ABI and optional A/B register arguments, C99 bit-fields and operand-aware inline assembly |
 | Optional types and builtins | Software `float` (binary32), native signed and unsigned `_BitInt(48)`, and GCC-style bit-operation builtins |
-| SDK drivers and EE200 tools | Assemble and link CPU6 objects into CENTOS `.exf` or bare-metal `.bin`, inline eligible calls across translation units with `--lto`, and remove unreachable functions and data with `--gc-sections` |
+| SDK drivers and EE200 tools | Assemble and link CPU6 objects into CENTOS `.exf` or bare-metal `.bin`, inline eligible calls across translation units with `--lto`, and remove unreachable functions and data by default at final link time |
 
 The SDK drivers select C99 and define `__cpu6__` and `__ee200__`.
 `run/cpu6-os6-sdcc` also defines `__CPU6_OS6__` for code that uses CENTOS
@@ -27,7 +27,7 @@ services. [Frontend options](../swext/sdcc/sdcc/src/cpu6/main.c)
 
 ```sh
 make sdk
-run/cpu6-os6-sdcc -Os --lto --gc-sections \
+run/cpu6-os6-sdcc -Os --lto \
     examples/hello_os6.c --map build/out/hello.map -o build/out/hello.exf
 run/cpu6-os6-install /path/to/CENTOS_13.IMG build/out/hello.exf \
     XHELLO6 build/out/hello.img
@@ -48,15 +48,23 @@ the compiler regression job. [Application image contents](../README.md#centos-ap
 | Option | Effect |
 | --- | --- |
 | `-c` | Compile one C or assembly source into an object for separate linking |
-| `-O0`, `-O1`, `-Os` | Select stack-based, speed or size code generation. The default is `-O1` |
+| `-O0`, `-O1`, `-Os` | Select stack-based code generation, speed or the smallest linked executable. The default is `-O1` |
 | `--lto` | Enable link-time optimization across eligible C units |
-| `--gc-sections` | Discard unreachable functions and data when linking. Section pruning is off by default |
+| `--gc-sections` | Discard unreachable functions and data when linking. This is the default |
+| `--no-gc-sections` | Keep all sections of the objects and archive members selected by the linker |
 | `--gc-keep SYMBOL` | Retain an exported symbol as a link root. Repeat for additional symbols |
 | `--map FILE`, `--save-temps DIR` | Save the link map or keep intermediate files in a directory |
 | `--no-peep`, `--sdcc-option=OPTION` | Disable peephole optimization or pass an additional option to SDCC |
 | `--stack-size N` | Reserve 256 to 8,192 bytes for the CENTOS C stack. The default is 1,024 |
 | `--float32` | Enable software IEEE-754 single precision |
 | `--native-int48` | Enable the CPU6 port's optional 48-bit integer support |
+| `--printf-int64` | Link the CENTOS formatter with signed and unsigned 64-bit decimal conversions |
+
+For a final link, `-Os` builds the compiler's size, speed and stack-based
+profiles with the same link options. It keeps the smallest executable,
+using the resident size to break ties. The map, saved intermediates and
+build manifest describe the selected executable. With `-c -Os`, the SDK
+compiles once using SDCC's size profile.
 
 The SDK includes console I/O, formatting, native file access and
 `os6_checkpoint()` for long calculations. The build records the compiler
@@ -75,7 +83,7 @@ the entry point of the bundled startup code.
 ```sh
 make sdk
 mkdir -p build/out/bare
-run/cpu6-bare-sdcc -O1 --gc-sections \
+run/cpu6-bare-sdcc -O1 \
     tests/smoke.c --map build/out/bare/smoke.map -o build/out/bare/smoke.bin
 node tests/compiler-audit-core.js build/out/bare tests/smoke.json
 ```
@@ -120,8 +128,10 @@ The filesystem format and boot files are separate parts of a bootable disk.
 
 The build generates these archives beneath `build/out/toolchain/lib/`.
 Both SDK drivers supply the archives for their target automatically. The
-linker pulls the members needed to resolve references. `--gc-sections`
-can further prune unreachable code and data inside linked objects.
+linker pulls the members needed to resolve references. By default, the SDK
+drivers and `run/cpu6-ld` also prune unreachable code and data inside the
+linked objects. Use `--no-gc-sections` to keep those sections.
+For a relocatable partial link, use `run/cpu6-ld --no-gc-sections -r`.
 
 | Archive | Target | Contents and public headers |
 | --- | --- | --- |
@@ -131,6 +141,8 @@ can further prune unreachable code and data inside linked objects.
 | `cpu6/libbaremetal-sdcc.a` | Bare metal | Finch disk I/O and DMA, polled `getchar()` and `exit()`. `<system_finch.h>`, `<stdio.h>` and `<stdlib.h>` |
 | `os6/libos6.a` | CENTOS | Console, files, executable blocks, clock and cooperative scheduling. `<stdio.h>`, `<os6_curses.h>`, `<os6file.h>`, `<os6exf.h>`, `<time.h>` and `<os6.h>` |
 | `os6/libprintf-sdcc.a` | CENTOS | CENTOS formatter and buffered console output. `<stdio.h>` |
+| `os6/libprintf48-sdcc.a` | CENTOS with `--native-int48` | CENTOS formatter with signed and unsigned 48-bit decimal conversions. `<stdio.h>` |
+| `os6/libprintf64-sdcc.a`, `os6/libprintf48-64-sdcc.a` | CENTOS with `--printf-int64` | CENTOS formatters with 64-bit decimal conversions, with 48-bit conversions when `--native-int48` is also enabled. `<stdio.h>` |
 | `os6/liboverlay-sdcc.a` | CENTOS | Loader and dispatcher for C overlays. `<os6overlay.h>` |
 
 The drivers also supply the startup code and basic console output for
@@ -217,8 +229,16 @@ the line and sets the destination to an empty string before the next read.
 `<stdio.h>` provides `putchar()` and `puts()` on both targets. CENTOS also
 provides `printf()` with `%s`, `%c`, `%d`, `%u`, `%x`, `%ld`, `%lu`, `%lx`
 and `%%`. Integer conversions take 16-bit arguments or 32-bit arguments
-with `l`. Field width, precision, flags and floating-point conversions
-are outside this formatter's interface. `os6_printf_buffered(1)` batches
+with `l`. With `--native-int48`, use `%w48u` for `uint48_t` and `%w48d`
+for `int48_t` from `<stdint.h>`. Pass the option when compiling the caller
+and when linking the CENTOS executable. Link with `--printf-int64` to print
+`uint64_t` with `%llu` or `%w64u` and `int64_t` with `%lld` or `%w64d`.
+These aliases for `unsigned long long` and `long long` are available from
+`<stdint.h>` in SDCC builds. The link option selects the wider formatter
+because the conversion is chosen at runtime, even when section pruning is
+enabled. Field width, precision, flags and
+floating-point conversions are outside this formatter's interface.
+`os6_printf_buffered(1)` batches
 writes across calls. Returning from `main` or calling `exit()` flushes
 the final batch. Flush with `os6_printf_flush()` before mixing output
 with `putchar()` or `puts()`, or before reading from the console.
@@ -427,8 +447,8 @@ There is no decimal-input parser or floating-point conversion in this API.
 
 #### Native scalar form with SDCC
 
-With `run/cpu6-os6-sdcc --native-int48` or the bare-metal equivalent, the same
-header instead declares:
+With `run/cpu6-os6-sdcc --native-int48` or the bare-metal equivalent,
+`<stdint.h>` includes `<int48.h>` for you. The types are declared as:
 
 ```c
 typedef unsigned _BitInt(48) uint48_t;
@@ -441,7 +461,7 @@ and big-endian representation match the structure form, so the pointer API
 still works. Scalar values have no `.hi`, `.mid`, or `.lo` members.
 
 ```c
-#include <int48.h>
+#include <stdint.h>
 
 uint48_t calculate(uint48_t a, uint48_t b)
 {
@@ -449,8 +469,10 @@ uint48_t calculate(uint48_t a, uint48_t b)
 }
 ```
 
-The option passes `--cpu6-bitint48` and defines `CPU6_NATIVE_INT48` for the
-header. The default SDCC build uses the structure API. The compiler checks
+The SDK option passes `--cpu6-bitint48` to SDCC. That option also enables
+the declarations when invoking `run/sdcc` with the SDK's `baremetal/include`
+include path. Without the option, include `<int48.h>` directly for the structure
+API. The compiler checks
 the supported scalar widths and rejects unsupported `_BitInt(N)` widths.
 Generalized constant propagation remains enabled, but its automatic
 bit-width narrowing remains disabled for CPU6 to avoid inventing unsupported
@@ -459,7 +481,9 @@ bit-width narrowing remains disabled for CPU6 to avoid inventing unsupported
 Native operators follow C scalar rules: unsigned arithmetic wraps; signed
 overflow and shift counts outside 0..47 are not defined by C. The explicit
 pointer functions retain their documented wrapping/error semantics.
-Formatting uses the pointer API; `printf` has no new 48-bit format modifier.
+On CENTOS, `printf` formats native scalars in decimal with `%w48u` and
+`%w48d`. The pointer API also provides `u48_format_dec()` and `i48_format_dec()`
+for formatting a value into a buffer on either target.
 
 The native scalar ABI passes six-byte stack arguments and returns the high
 word in `__hireg`, middle word in `__cpu6_mid48`, and low word in B. This

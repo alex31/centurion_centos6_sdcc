@@ -41,7 +41,6 @@ for i,(a,b) in enumerate(pairs):
                 ',%dUL,%dU}' % (a & 0xffffffff, a & 65535))
 source = '''#include <stdint.h>
 #include <stdio.h>
-#include <int48.h>
 struct vector {
     uint48_t a,b,add,sub,mul,q,r,neg,inv,and_,or_,xor_,left,right,double_,half,sq,sr,sright,shalf;
     unsigned count,ucmp,scmp,valid_signed;
@@ -147,4 +146,27 @@ with (work/'microcode.log').open('w') as log:
                    env=dict(os.environ,CPU6_BARE_ORIGIN='0200',CPU6_MICROSTEP_LIMIT='300000000'),
                    stdout=log,stderr=subprocess.STDOUT,check=True,timeout=300)
 print('PASS native48 operators on both CPU cores')
+
+size_probe = work / 'scalar-add-size.c'
+size_probe.write_text('''#include <stdint.h>
+static volatile uint48_t a, b;
+int main(void)
+{
+    volatile uint48_t sum = a + b;
+    return (uint16_t)sum;
+}
+''')
+driver = root / 'run/cpu6-bare-sdcc'
+for gc in ('--gc-sections', '--no-gc-sections'):
+    speed = work / 'single-add-O1.bin'
+    size = work / 'single-add-Os.bin'
+    mapping = work / 'single-add-Os.map'
+    subprocess.run([driver, gc, '--native-int48', '-O1', size_probe, '-o', speed], check=True)
+    subprocess.run([driver, gc, '--native-int48', '--sdcc-option=--opt-code-size',
+                    size_probe, '--map', mapping, '-o', size], check=True)
+    symbols = mapping.read_text().split()
+    assert size.stat().st_size <= speed.stat().st_size, gc
+    assert '__plus48' in symbols and '__minus48' not in symbols and '_u48_add' not in symbols, gc
+print('PASS: -Os scalar addition stays smaller and links only the needed helper')
+
 (root/'build/out/tests/latest-sdcc-native48-tests.txt').write_text(str(work)+'\n')

@@ -1,4 +1,5 @@
 """Protect compiler inputs and verify the retained IR and linker option formats."""
+import json
 from pathlib import Path
 import os
 import subprocess
@@ -49,6 +50,35 @@ class SDKFiles(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'too large'):
                     cpu6_object.attach(obj, 'a' * 4096)
             self.assertEqual(obj.read_bytes(), previous)
+
+    def test_size_profile_selects_linked_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / 'divide.c'
+            source.write_text('#include <stdint.h>\n'
+                              'static volatile uint32_t a, b;\n'
+                              'int main(void) { volatile uint32_t q = a / b; return (uint16_t)q; }\n')
+            driver = ROOT / 'run/cpu6-bare-sdcc'
+            sizes = {}
+            for profile in ('O0', 'O1', 'Os'):
+                output = work / (profile + '.bin')
+                subprocess.run([driver, '-' + profile, source, '-o', output,
+                                '--map', work / (profile + '.map'),
+                                '--save-temps', work / profile], check=True)
+                sizes[profile] = output.stat().st_size
+            metadata = json.loads((work / 'Os.bin.build.json').read_text())
+            self.assertEqual(metadata['artifact'], str(work / 'Os.bin'))
+            self.assertEqual(metadata['requestedProfile'], 'Os')
+            self.assertEqual(metadata['profileSizes']['O0'], sizes['O0'])
+            self.assertEqual(metadata['profileSizes']['O1'], sizes['O1'])
+            self.assertEqual(sizes['Os'], min(metadata['profileSizes'].values()))
+            selected = metadata['profile']
+            if selected != 'Os':
+                for suffix in ('.bin', '.map'):
+                    self.assertEqual((work / ('Os' + suffix)).read_bytes(),
+                                     (work / (selected + suffix)).read_bytes())
+                self.assertEqual((work / 'Os/unit2.s').read_bytes(),
+                                 (work / selected / 'unit2.s').read_bytes())
 
     def test_combined_linker_options(self):
         options, files, symbols = separate(['-bvC512', '-uentry', '-o', 'a.bin'])

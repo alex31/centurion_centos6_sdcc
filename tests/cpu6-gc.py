@@ -65,8 +65,9 @@ rows=[];manifest=[]
 def symbols(path):
     return {s[2]:int(s[0],16) for line in path.read_text().splitlines() if len(s:=line.split())==3}
 for name,flags,inputs in [
- ('full',[],[relocated/'ordinary.o']),
- ('gc',['--gc-sections'],[relocated/'ordinary.o']),
+ ('full',['--no-gc-sections'],[relocated/'ordinary.o']),
+ ('gc',[],[relocated/'ordinary.o']),
+ ('explicit-gc',['--gc-sections'],[relocated/'ordinary.o']),
  ('kept',['--gc-sections','--gc-keep=_vectors'],[relocated/'ordinary.o']),
  ('missing-dead',['--gc-sections'],[relocated/'missing.o']),
  ('archive',['--gc-sections'],[work/'bundle.a']),
@@ -93,6 +94,7 @@ for name,flags,inputs in [
                  'data':syms['__data_size'],'bss':syms['__bss_size']})
     manifest.append(binary.name);print('PASS',name,rows[-1],flush=True)
 assert rows[1]['code']<rows[0]['code'] and rows[1]['data']<rows[0]['data'] and rows[1]['bss']<rows[0]['bss']
+assert (work/'gc.bin').read_bytes() == (work/'explicit-gc.bin').read_bytes()
 p=subprocess.run([root/'run/cpu6-bare-sdcc','--gc-sections','--gc-keep=_dead_fn',relocated/'missing.o',
                   '-o',work/'must-fail.bin'],capture_output=True,text=True)
 assert p.returncode and '_deliberately_mi' in p.stderr,p.stderr
@@ -102,7 +104,7 @@ assert p.returncode and '_deliberately_mi' in p.stderr,p.stderr
 subprocess.run([root/'run/cpu6-bare-sdcc','-c',work/'root.c','-o',work/'root.o'],check=True)
 subprocess.run(['ar','qc',work/'root.a',work/'root.o'],check=True)
 (work/'root.c').unlink();(work/'root.o').unlink()
-subprocess.run([root/'run/cpu6-bare-sdcc','--gc-keep=_external_root',relocated/'ordinary.o',
+subprocess.run([root/'run/cpu6-bare-sdcc','--no-gc-sections','--gc-keep=_external_root',relocated/'ordinary.o',
                 work/'root.a','--map',work/'no-gc-root.map','-o',work/'no-gc-root.bin'],check=True)
 assert '_external_root' in symbols(work/'no-gc-root.map')
 # Editing the legacy bytes must not silently leave a different retained IR.

@@ -223,7 +223,12 @@ def link(arguments,entry='start',keep=(),report=None):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--gc-sections',action='store_true')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--gc-sections',action='store_true',
+                      help='remove unreachable functions and data at link time (default)')
+    mode.add_argument('--no-gc-sections',dest='gc_sections',action='store_false',
+                      help='keep all sections of linked objects and archive members')
+    parser.set_defaults(gc_sections=True)
     parser.add_argument('--gc-keep',action='append',default=[])
     parser.add_argument('--entry',default='start')
     parser.add_argument('--gc-report',type=Path)

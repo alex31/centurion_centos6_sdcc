@@ -26,13 +26,25 @@ def check_centos(work, seed):
                            (ROOT / 'examples/hello_os6.c', hello),
                            (source_buffered, buffered)):
         subprocess.run([driver, '-Os', '--gc-sections', source, '-o', output], check=True)
+    printf48 = work / 'printf48.exf'
+    subprocess.run([driver, '-Os', '--gc-sections', '--native-int48',
+                    ROOT / 'tests/libc-printf48.c', '-o', printf48], check=True)
+    printf64 = work / 'printf64.exf'
+    printf48_64 = work / 'printf48-64.exf'
+    source_printf64 = ROOT / 'tests/libc-printf64.c'
+    subprocess.run([driver, '-Os', '--gc-sections', '--printf-int64',
+                    source_printf64, '-o', printf64], check=True)
+    subprocess.run([driver, '-O1', '--no-gc-sections', '--printf-int64', '--native-int48',
+                    source_printf64, '-o', printf48_64], check=True)
     job = work / 'libctest.txt'
     job.write_bytes(encode('.JOB LIBCTEST ABORT=CANCEL\n.RUN XLIBC\n'
                            '.SKIP 1 IF #C NE 23\n.RUN XBUFFER\n'
                            '.SKIP 1 IF #C NE 23\n.RUN XHELLO6\n.END\nS.CON\n'))
     image = work / 'libc.img'
     subprocess.run([sys.executable, ROOT / 'scripts/install-os6-bundle.py', seed,
-                    f'XLIBC={libc}', f'XHELLO6={hello}', f'XBUFFER={buffered}', '--job', f'LIBCTEST={job}',
+                    f'XLIBC={libc}', f'XHELLO6={hello}', f'XBUFFER={buffered}',
+                    f'XPRINTF48={printf48}', f'XPRINTF64={printf64}', f'XPR4864={printf48_64}',
+                    '--job', f'LIBCTEST={job}',
                     '-o', image], check=True)
     subprocess.run(['node', ROOT / 'tests/libc-centos.js', image], check=True)
 

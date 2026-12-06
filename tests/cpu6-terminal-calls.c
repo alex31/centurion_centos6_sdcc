@@ -27,6 +27,13 @@ uint48_t wide_state(uint16_t n,uint48_t a,uint48_t b) {
     observe(); if(!n)return a;
     return wide_state(n-1,b,a);
 }
+unsigned long long fibo64(uint16_t n, unsigned long long a, unsigned long long b)
+{
+    observe();
+    if (!n)
+        return b;
+    return fibo64(n - 1, b, a + b);
+}
 uint32_t receive(uint8_t tag,uint32_t a,uint16_t b);
 uint32_t forward(uint8_t tag,uint32_t a,uint16_t b) { return receive(tag+1,a+2,b+3); }
 uint32_t receive(uint8_t tag,uint32_t a,uint16_t b) {return a+b+tag;}
@@ -49,6 +56,9 @@ int main(void) {
     if(chain_a(DEPTH,0x12345678UL,0x98765432UL)!=
        ((DEPTH&1)?0x98765432UL+3*0x12345678UL:0x12345678UL+3*0x98765432UL))goto fail;
     if(accumulate(DEPTH,17)!=expected || wide_state(DEPTH,a,b)!=((DEPTH&1)?b:a))goto fail;
+    if (fibo64(92, 0, 1) != 12200160415121876738ULL ||
+        fibo64(93, 0, 1) != 1293530146158671551ULL)
+        goto fail;
     if(forward(254,0x12345678UL,65530U)!=0x12355776UL)goto fail;
     if(fewer(10,20,30)!=67 || more(10)!=21 || escape(10)!=19)goto fail;
     if(indirect(receive,100)!=112 || changed_return(100)!=103)goto fail;

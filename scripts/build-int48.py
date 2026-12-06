@@ -34,6 +34,8 @@ for compiler in (('fcc', 'sdcc') if args.compiler == 'both' else (args.compiler,
         if compiler == 'sdcc':
             objects = assemble_members(work / 'int48.s', work, root / 'build/out/toolchain/bin/asee200', 'i48')
             objects += assemble_members(work / 'native.s', work, root / 'build/out/toolchain/bin/asee200', 'n48')
+            objects += assemble_members(root / 'lib/int48/scalar-arithmetic.s', work,
+                                        root / 'build/out/toolchain/bin/asee200', 's48')
         else:
             subprocess.run([root / 'build/out/toolchain/bin/asee200', '-o', work / 'native.o', work / 'native.s'], check=True)
             objects = [work / 'int48.o', work / 'native.o']

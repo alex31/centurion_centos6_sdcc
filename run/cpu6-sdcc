@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile CPU6 C with SDCC and link against the validated Centurion runtime."""
 import argparse
+import json
 import os
 from pathlib import Path
 import runpy
@@ -22,7 +23,7 @@ def main():
     parser.add_argument('-o', required=True, type=Path)
     parser.add_argument('-c', action='store_true', help='compile one C/assembly input to a self-contained CPU6 object')
     parser.add_argument('-O', default='1', choices=['0', '1', 's'],
-                        help='0: stack temporaries; 1: speed with X/Y/Z allocation; s: size with X/Y/Z allocation')
+                        help='0: stack temporaries; 1: speed; s: smallest linked executable')
     parser.add_argument('-I', action='append', default=[])
     parser.add_argument('-D', action='append', default=[])
     parser.add_argument('--map', type=Path)
@@ -33,13 +34,17 @@ def main():
     parser.add_argument('--lto', action='store_true',
                         help='inline eligible CPU6 functions across C translation units at link time')
     gc_mode = parser.add_mutually_exclusive_group()
-    gc_mode.add_argument('--gc-sections', action='store_true', help='remove unreachable functions and data at link time')
-    gc_mode.add_argument('--no-gc-sections', dest='gc_sections', action='store_false')
-    parser.set_defaults(gc_sections=False)
+    gc_mode.add_argument('--gc-sections', action='store_true',
+                         help='remove unreachable functions and data at link time (default)')
+    gc_mode.add_argument('--no-gc-sections', dest='gc_sections', action='store_false',
+                         help='keep all sections of linked objects and archive members')
+    parser.set_defaults(gc_sections=True)
     parser.add_argument('--gc-keep', action='append', default=[], metavar='SYMBOL',
                         help='retain an additional exported root, e.g. _vectors (repeatable)')
     parser.add_argument('--native-int48', action='store_true',
                         help='enable _BitInt(48) and scalar int48_t/uint48_t in <int48.h>')
+    parser.add_argument('--printf-int64', action='store_true',
+                        help='link 64-bit printf (cpu6-os6-sdcc only)')
     parser.add_argument('--float32', action='store_true',
                         help='enable software IEEE-754 float32; double and long double remain unsupported')
     parser.add_argument('--sdcc-option', action='append', default=[],
@@ -53,6 +58,8 @@ def main():
         parser.error('--stack-size must be between 256 and 8192')
     if not os6 and args.stack_size != 1024:
         parser.error('--stack-size applies to CENTOS programs')
+    if not os6 and args.printf_int64:
+        parser.error('--printf-int64 requires run/cpu6-os6-sdcc')
     sources = [p.resolve(strict=True) for p in args.sources]
     if any(p.suffix not in ('.c', '.s', '.o', '.a') for p in sources):
         parser.error('inputs must be C, assembly, CPU6 objects or archives')
@@ -67,6 +74,63 @@ def main():
     check_outputs(outputs, sources)
     if not os6 and not 0x200 <= args.origin < 0x8000:
         parser.error('bare-metal origin must be between 0200 and 7fff')
+    if args.O == 's' and not args.c:
+        build_smallest(args, os6, sources, output, outputs)
+    else:
+        build(args, os6, sources, output, outputs)
+
+
+def build_smallest(args, os6, sources, output, outputs):
+    protected = [*sources, *outputs]
+    if not os6:
+        protected += [ROOT / 'baremetal/crt0.s', ROOT / 'baremetal/console.c']
+    with tempfile.TemporaryDirectory(prefix='cpu6-size-') as directory:
+        candidates = []
+        failures = []
+        for profile in ('Os', 'O1', 'O0'):
+            stage = Path(directory) / profile
+            stage.mkdir()
+            candidate = stage / ('program.exf' if os6 else 'program.bin')
+            candidate_args = argparse.Namespace(**(vars(args) | {
+                'O': profile[1],
+                'map': stage / 'link.map' if args.map else None,
+                'save_temps': stage / 'intermediates' if args.save_temps else None,
+            }))
+            log = stage / 'build.log'
+            try:
+                with log.open('wb') as messages:
+                    metadata = build(candidate_args, os6, sources, candidate, outputs, messages)
+            except (RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                failures.append((error, log, candidate_args.save_temps))
+            else:
+                candidates.append((candidate, candidate_args, log, metadata))
+        if not candidates:
+            error, log, intermediates = failures[0]
+            sys.stderr.write(log.read_text(errors='replace'))
+            if intermediates and intermediates.is_dir():
+                save_temps(intermediates, args.save_temps, protected)
+            raise error
+        candidate, selected, log, metadata = min(
+            candidates, key=lambda result: (result[0].stat().st_size, result[3]['residentEnd']))
+        sys.stderr.write(log.read_text(errors='replace'))
+        if args.save_temps:
+            save_temps(selected.save_temps, args.save_temps, protected)
+        if args.map:
+            shutil.copyfile(selected.map, args.map)
+        shutil.copyfile(candidate, output)
+        metadata['artifact'] = str(output)
+        metadata['requestedProfile'] = 'Os'
+        metadata['profileSizes'] = {item.parent.name: item.stat().st_size for item, *_ in candidates}
+        manifest_path(output).write_text(json.dumps(metadata, indent=2) + '\n')
+        if selected.O != 's':
+            print(f'cpu6-sdcc: -Os selected -O{selected.O} ({output.stat().st_size} bytes)', file=sys.stderr)
+
+
+def build(args, os6, sources, output, outputs, log=None):
+    def run(command, cwd=None):
+        subprocess.run(command, cwd=cwd, check=True, stdout=log,
+                       stderr=subprocess.STDOUT if log is not None else None)
+
     compiler = TOOLS / 'sdcc-cpu6/bin/sdcc'
     includes = ([ROOT / 'os6/include'] if os6 else []) + [ROOT / 'baremetal/include']
     includes += [Path(p).resolve() for p in args.I]
@@ -108,9 +172,17 @@ def main():
                     startup.write_text(text.replace(old, '__osstack:\n\t.ds ' + str(args.stack_size)) +
                                        '\n.export __osstack\n.export __osstack_end\n')
                     objects[0] = startup.with_suffix('.o')
-                    subprocess.run([TOOLS / 'bin/asee200', '-o', objects[0], startup], check=True)
+                    run([TOOLS / 'bin/asee200', '-o', objects[0], startup])
                     attach(objects[0], startup.read_text())
-                formatter = os6lib / 'libprintf-sdcc.a'
+                native_int48 = '--cpu6-bitint48' in flags
+                if args.printf_int64:
+                    formatter = os6lib / ('libprintf48-64-sdcc.a' if native_int48 else 'libprintf64-sdcc.a')
+                elif native_int48:
+                    formatter = os6lib / 'libprintf48-sdcc.a'
+                else:
+                    formatter = os6lib / 'libprintf-sdcc.a'
+                if (native_int48 or args.printf_int64) and not formatter.is_file():
+                    raise RuntimeError(f'{formatter.name} is missing; run make toolchain')
                 overlay = os6lib / 'liboverlay-sdcc.a'
                 libraries = ([overlay] if overlay.is_file() else []) + ([formatter] if formatter.is_file() else []) + [os6lib / 'libos6.a']
             else:
@@ -125,8 +197,8 @@ def main():
                     continue
                 assembly = work / f'unit{index}.s'
                 if source.suffix == '.c':
-                    subprocess.run([compiler, *flags, '-I' + str(source.parent),
-                                    '-o', assembly, source], cwd=work, check=True)
+                    run([compiler, *flags, '-I' + str(source.parent),
+                         '-o', assembly, source], cwd=work)
                 else:
                     shutil.copyfile(source, assembly)
                 assemblies.append(assembly)
@@ -136,8 +208,7 @@ def main():
                     assemblies, work / 'lto-report.json')
             for assembly in assemblies:
                 obj = assembly.with_suffix('.o')
-                subprocess.run([TOOLS / 'bin/asee200', '-o', obj, assembly],
-                               cwd=work, check=True)
+                run([TOOLS / 'bin/asee200', '-o', obj, assembly], cwd=work)
                 attach(obj, assembly.read_text())
             objects += link_inputs
             if args.c:
@@ -163,7 +234,7 @@ def main():
             if float_enabled and not floats.is_file():
                 raise RuntimeError('float32 runtime is missing; run scripts/build-float32.py')
             command += objects + libraries + ([floats] if float_enabled else []) + ([int48] if int48.is_file() else []) + [helpers]
-            subprocess.run(command, cwd=work, check=True)
+            run(command, cwd=work)
             symbols = {}
             for line in mapping.read_text().splitlines():
                 fields = line.split()
@@ -197,11 +268,11 @@ def main():
             if args.map:
                 shutil.copyfile(mapping, args.map)
             runtime_inputs=[p for p in command if isinstance(p,Path) and p.suffix in ('.a','.o') and p.is_relative_to(TOOLS)]
-            write_manifest(output,compiler_record,flags,{**source_hashes,**input_hashes(runtime_inputs)},
-                           profile=effective_profile,kind='CENTOS executable' if os6 else 'bare executable',
-                           lto=args.lto,gc=args.gc_sections,stackBytes=args.stack_size if os6 else None,
-                           codeBytes=symbols.get('__code_size'),dataBytes=symbols.get('__data_size'),
-                           bssBytes=symbols.get('__bss_size'),residentEnd=symbols.get('__end'))
+            return write_manifest(output,compiler_record,flags,{**source_hashes,**input_hashes(runtime_inputs)},
+                                  profile=effective_profile,kind='CENTOS executable' if os6 else 'bare executable',
+                                  lto=args.lto,gc=args.gc_sections,stackBytes=args.stack_size if os6 else None,
+                                  codeBytes=symbols.get('__code_size'),dataBytes=symbols.get('__data_size'),
+                                  bssBytes=symbols.get('__bss_size'),residentEnd=symbols.get('__end'))
         finally:
             save_temps(work, args.save_temps, [*sources, *outputs])
 
