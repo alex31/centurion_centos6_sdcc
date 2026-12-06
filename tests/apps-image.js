@@ -158,6 +158,17 @@ async function checkImage() {
             assert.deepEqual(boards, expectedBoards(value));
         }
         console.log('PASS: XLIFE1D saves the next seed and matches all 27 rows on both runs.');
+
+        const fibonacci = [0n, 1n];
+        for (let i = 2; i <= 93; ++i)
+            fibonacci.push(fibonacci[i - 1] + fibonacci[i - 2]);
+        const lastTerm = new RegExp(`^${fibonacci.at(-1)} *\\r?$`, 'm');
+        const fibo = await session.command('.RUN SDCC.XFIBO', lastTerm);
+        const terms = fibo.split(/\r?\n/).map(line => line.trim())
+            .filter(line => /^\d+$/.test(line)).map(BigInt);
+        assert.deepEqual(terms, fibonacci, fibo);
+        await session.command('.STA', 'STATUS DISPLAY');
+        console.log('PASS: XFIBO printed all 94 terms from F0 through F93 under CENTOS.');
     } finally {
         session.stop();
     }

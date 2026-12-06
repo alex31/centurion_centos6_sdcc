@@ -53,6 +53,7 @@ def build_programs(work):
         'XCHOMP': ['-I', work, chomp / 'chomp.c'],
         'XWUMPUS': [examples / 'wumpus' / 'wump.c'],
         'XSIEVE': [sieve / 'sieve_optimise.c', sieve / 'clock.s'],
+        'XFIBO': ['--printf-int64', ROOT / 'examples/fibo.c'],
         'XKERMIT': [
             '-DNO_AT', '-DNO_CTRLC', '-DNO_SSW', '-DNO_SCAN', '-DOBUFLEN=256',
             '-DFN_MAX=16', '-DP_PKTLEN=512', '-DNODEBUG', '-I', kermit,

@@ -145,6 +145,7 @@ The web console provides both CRTs, CPU controls, **Load image**, **Save image**
 | --- | --- |
 | `BASIC` | Start Stefan BASIC from the `SBASIC` library |
 | `.RUN SDCC.XSIEVE` | SDCC-compiled prime sieve |
+| `.RUN SDCC.XFIBO` | Fibonacci sequence from F₀ through F₉₃ using unsigned 64-bit arithmetic |
 | `.RUN SDCC.XCONNECT4` | Connect Four |
 | `.RUN SDCC.XCHOMP` | Chomp against the computer on boards from 1 × 1 through 9 × 9 |
 | `.RUN SDCC.XWUMPUS` | Hunt the Wumpus from Research UNIX V7 |
