@@ -20,8 +20,8 @@ uint32_t chain_b(uint16_t n,uint32_t a,uint32_t b) {
     return chain_a(n-1,b,a);
 }
 uint32_t accumulate(uint16_t n,uint32_t sum) {
-    observe(); if(!n)return sum;
-    return accumulate(n-1,sum+n);
+    observe();
+    return n ? accumulate(n - 1, sum + n) : sum;
 }
 uint48_t wide_state(uint16_t n,uint48_t a,uint48_t b) {
     observe(); if(!n)return a;
@@ -30,12 +30,10 @@ uint48_t wide_state(uint16_t n,uint48_t a,uint48_t b) {
 unsigned long long fibo64(uint16_t n, unsigned long long a, unsigned long long b)
 {
     observe();
-    if (!n)
-        return b;
-    return fibo64(n - 1, b, a + b);
+    return n == 0 ? b : fibo64(n - 1, b, a + b);
 }
 uint32_t receive(uint8_t tag,uint32_t a,uint16_t b);
-uint32_t forward(uint8_t tag,uint32_t a,uint16_t b) { return receive(tag+1,a+2,b+3); }
+uint32_t forward(uint8_t tag,uint32_t a,uint16_t b) { return a ? receive(tag+1,a+2,b+3) : b; }
 uint32_t receive(uint8_t tag,uint32_t a,uint16_t b) {return a+b+tag;}
 uint16_t one(uint16_t n);
 uint16_t fewer(uint16_t a,uint16_t b,uint16_t c) {return one(a+b+c);}
@@ -47,7 +45,7 @@ uint16_t read_local(const uint16_t *p);
 uint16_t escape(uint16_t n) {uint16_t local=n+9;return read_local(&local);}
 uint16_t read_local(const uint16_t *p) {return *p;}
 uint32_t indirect(uint32_t(*f)(uint8_t,uint32_t,uint16_t),uint32_t n) {return f(5,n,7);}
-uint16_t changed_return(uint16_t n) {return (uint16_t)receive(1,n,2);}
+uint16_t changed_return(uint16_t n) {return n ? (uint16_t)receive(1,n,2) : 0U;}
 int main(void) {
     uint16_t baseline=read_stack();
     uint48_t a=((uint48_t)0x1234U<<32)|0x56789abcUL;
@@ -59,7 +57,7 @@ int main(void) {
     if (fibo64(92, 0, 1) != 12200160415121876738ULL ||
         fibo64(93, 0, 1) != 1293530146158671551ULL)
         goto fail;
-    if(forward(254,0x12345678UL,65530U)!=0x12355776UL)goto fail;
+    if(forward(254,0x12345678UL,65530U)!=0x12355776UL || forward(254,0,65530U)!=65530U)goto fail;
     if(fewer(10,20,30)!=67 || more(10)!=21 || escape(10)!=19)goto fail;
     if(indirect(receive,100)!=112 || changed_return(100)!=103)goto fail;
     if(read_stack()!=baseline)goto fail;
