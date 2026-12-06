@@ -76,8 +76,10 @@ def run(args, size, case, lto):
         sources.append(INPUTS / 'callee.c')
     (work / 'entry.s').write_text(caller)
     image = work / 'image.bin'
+    # Measure SDCC's size profile directly rather than the SDK's best-of link.
+    profile_flags = ['--sdcc-option=--opt-code-size'] if args.profile == 's' else ['-O' + args.profile]
     with (work / 'build.log').open('w') as log:
-        subprocess.run([ROOT / 'run/cpu6-bare-sdcc', '-O' + args.profile, '--gc-sections', '--origin', '2000',
+        subprocess.run([ROOT / 'run/cpu6-bare-sdcc', *profile_flags, '--gc-sections', '--origin', '2000',
                         f'-DPACKET_SIZE={size}', *(['--lto'] if lto else []), '--map', work / 'image.map',
                         '--save-temps', work / 'ir', '-o', image, work / 'entry.s', *sources],
                        stdout=log, stderr=subprocess.STDOUT, check=True)
